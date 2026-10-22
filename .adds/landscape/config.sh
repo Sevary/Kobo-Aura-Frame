@@ -1,0 +1,37 @@
+# Landscape viewer settings. Sourced by run.sh. Environment variables win over these defaults.
+
+# Timing
+: "${INTERVAL:=20}"        # seconds per frame
+: "${FLASH_EVERY:=10}"     # full flashing refresh every N frames, against ghosting
+: "${MAX_FRAMES:=120}"     # 120 frames x 20 s = 40 minutes, then back to Nickel
+: "${BAR_SECONDS:=10}"     # how long the control bar stays after a tap
+
+# Screen. ROTATION is a canonical fbdepth rotation: UR (portrait), CW, UD or CCW.
+# Frames are landscape images, so use CW or CCW. If the picture is upside down, switch to the other one.
+: "${ROTATION:=CW}"
+: "${DEPTH:=8}"            # framebuffer bit depth while the viewer runs (restored on exit)
+
+# Control bar: fbink font scale of the bar row. One cell is 8 px * BAR_SIZE wide (8 -> 64 px).
+: "${BAR_SIZE:=8}"
+
+# Frontlight directory under /sys/class/backlight (empty = first one found; "run.sh probe" lists them).
+: "${FRONTLIGHT_DIR:=}"
+
+# What to do when leaving: "nickel" restarts Nickel (with a reboot if it doesn't come back), "reboot" always reboots.
+: "${NICKEL_RESTART:=nickel}"
+
+# Touch panel, in its native portrait orientation (Kobo Aura: 758x1024).
+# The Aura's elan-touch reports raw x along the 1024 side and raw y along the 758 side, with y running right to left
+# (measured from corner taps), hence swap + mirror x. Raw values are already pixels.
+: "${NATIVE_W:=758}"
+: "${NATIVE_H:=1024}"
+: "${TOUCH_MAX_X:=0}"      # raw range of the native x / y axis if it isn't in pixels (0 = already pixels)
+: "${TOUCH_MAX_Y:=0}"
+: "${TOUCH_SWAP_XY:=1}"    # 1 if the panel reports x and y the other way round
+: "${TOUCH_MIRROR_X:=1}"   # 1 to mirror the native x axis
+: "${TOUCH_MIRROR_Y:=0}"   # 1 to mirror the native y axis
+: "${TAP_GAP_MS:=400}"     # events further apart than this start a new tap
+
+# Input device nodes. Leave empty to detect them from /proc/bus/input/devices.
+: "${TOUCH_DEV:=}"
+: "${KEY_DEV:=}"

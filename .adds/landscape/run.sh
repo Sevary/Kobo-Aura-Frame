@@ -1,49 +1,412 @@
 #!/bin/sh
 # Landscape viewer for the Kobo Aura (N514). Started from NickelMenu.
-#   run.sh [MAX_FRAMES]   show frames from the frames folder, then stop
+#   run.sh [MAX_FRAMES]   stop Nickel, show the frames, then give the screen back to Nickel
 #   run.sh stop           ask a running viewer to stop
+#   run.sh probe          log what this Kobo offers (busybox tools, input devices, framebuffer); changes nothing
+#   run.sh debug [SECS]   log raw and mapped taps for SECS seconds (default 60) with Nickel still running
+# While the viewer runs: tap the screen to show the control bar (X at the top right, gone after BAR_SECONDS),
+# tap X or press the power button to leave. Settings are in config.sh.
 BASE=${BASE:-/mnt/onboard/.adds/landscape}
 FBINK="$BASE/bin/fbink"
+FBDEPTH="$BASE/bin/fbdepth"
+FRONTLIGHT="$BASE/bin/frontlight"
 FRAMES="$BASE/frames"
 LOG="$BASE/log.txt"
 STOP="$BASE/stop"
-INTERVAL=${INTERVAL:-20}       # seconds per frame
-FLASH_EVERY=${FLASH_EVERY:-10} # full flashing refresh every N frames, against ghosting
-MAX_FRAMES=${1:-120}           # 120 frames x 30 s = 1 hour
+FIFO="/tmp/landscape.fifo"
+PIDFILE="/tmp/landscape.pid"
+CLEANUP_MARK="/tmp/landscape.cleanup"
+DONE_MARK="/tmp/landscape.done"
+FRAME_LIST="/tmp/landscape-frames.txt"
 
 export LD_LIBRARY_PATH="$BASE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
+log() { echo "$(date): $*" >> "$LOG"; }
 
-if [ "$1" = "stop" ]; then
-    touch "$STOP"
+. "$BASE/config.sh"
+. "$BASE/nickel.sh"
+
+CMD=run
+case "$1" in
+    stop) touch "$STOP"; exit 0 ;;
+    probe) CMD=probe ;;
+    debug) CMD=debug; DEBUG_SECONDS=${2:-60} ;;
+    "") ;;
+    *[!0-9]*) echo "usage: run.sh [MAX_FRAMES|stop|probe|debug [SECS]]" >&2; exit 2 ;;
+    *) MAX_FRAMES=$1 ;;
+esac
+
+[ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 200000 ] && : > "$LOG"
+exec >> "$LOG" 2>&1 < /dev/null
+
+# ---- helpers ---------------------------------------------------------------
+
+# Sets TOUCH_DEV and KEY_DEV (unless configured) from /proc/bus/input/devices.
+find_input_devices() {
+    found=$(awk '
+        /^N: Name=/ { name = tolower($0) }
+        /^H: Handlers=/ { sub(/^H: Handlers=/, ""); n = split($0, a, " "); for (i = 1; i <= n; i++) if (a[i] ~ /^event[0-9]+$/) ev = a[i] }
+        /^B: ABS=/ { abs = 1 }
+        /^B: KEY=/ { key = 1 }
+        /^$/ { flush() }
+        END { flush() }
+        function flush() {
+            if (ev != "") {
+                if (abs && name ~ /touch|zforce|elan|cyttsp|goodix|hynitron|ft5|ts/) print "touch", ev
+                else if (key && !abs) print "keys", ev
+            }
+            name = ""; ev = ""; abs = 0; key = 0
+        }' /proc/bus/input/devices 2>/dev/null)
+    [ -n "$TOUCH_DEV" ] || TOUCH_DEV=$(echo "$found" | awk '$1 == "touch" { print "/dev/input/" $2; exit }')
+    [ -n "$KEY_DEV" ] || KEY_DEV=$(echo "$found" | awk '$1 == "keys" { print "/dev/input/" $2; exit }')
+    [ -n "$TOUCH_DEV" ] || TOUCH_DEV=/dev/input/event1
+    [ -n "$KEY_DEV" ] || KEY_DEV=/dev/input/event0
+}
+
+start_watchers() {
+    rm -f "$FIFO"
+    mkfifo "$FIFO" || return 1
+    exec 4<> "$FIFO"       # keeps the FIFO open, so writers never block and read -t can time out
+    export ROTATION NATIVE_W NATIVE_H TOUCH_SWAP_XY TOUCH_MIRROR_X TOUCH_MIRROR_Y TOUCH_MAX_X TOUCH_MAX_Y TAP_GAP_MS
+    sh "$BASE/input.sh" touch "$TOUCH_DEV" "$FIFO" &
+    TOUCH_PID=$!
+    sh "$BASE/input.sh" keys "$KEY_DEV" "$FIFO" &
+    KEY_PID=$!
+}
+
+# busybox ash returns 1 (not >128) when read -t times out, so check that it really waits instead of looking at the exit code.
+read_timeout_works() {
+    rm -f "$FIFO"
+    mkfifo "$FIFO" 2> /dev/null || return 1
+    exec 4<> "$FIFO"
+    t0=$(date +%s)
+    read -t 2 -r _v <&4
+    rc=$?
+    t1=$(date +%s)
+    exec 4<&-
+    rm -f "$FIFO"
+    [ "$rc" -ne 0 ] && [ $((t1 - t0)) -ge 2 ]
+}
+
+# Children first (the dd | od pipeline), then the watcher itself. No wait: nothing here may block.
+stop_watchers() {
+    for p in $TOUCH_PID $KEY_PID; do
+        pkill -9 -P "$p" 2>/dev/null
+        kill -9 "$p" 2>/dev/null
+    done
+    TOUCH_PID=
+    KEY_PID=
+}
+
+# Runs detached. If the viewer dies without giving Nickel back (or its cleanup hangs for 80 s), reboot instead of leaving a dead screen.
+start_watchdog() {
+    rm -f "$CLEANUP_MARK" "$DONE_MARK"
+    MAIN=$$
+    (
+        trap '' HUP INT TERM
+        n=0
+        while kill -0 "$MAIN" 2>/dev/null; do
+            sleep 2
+            [ -f "$CLEANUP_MARK" ] && n=$((n + 1))
+            [ "$n" -ge 40 ] && break
+        done
+        [ -f "$DONE_MARK" ] && exit 0
+        echo "$(date): watchdog: Nickel was not restored, rebooting" >> "$LOG"
+        sync
+        /sbin/reboot
+    ) > /dev/null 2>&1 &
+}
+
+# ---- frontlight (Nickel's light button is gone while Nickel is stopped) ----
+
+# Two ways to drive the light: a sysfs backlight if the kernel has one, else bin/frontlight (ioctl 241 on /dev/ntx_io,
+# what Nickel does; the Aura has no sysfs backlight). The ioctl can't be read back, so the level is tracked here,
+# starting from Nickel's saved settings.
+KOBO_CONF=${KOBO_CONF:-/mnt/onboard/.kobo/Kobo/Kobo eReader.conf}
+
+find_frontlight() {
+    FL_DIR=$FRONTLIGHT_DIR
+    if [ -z "$FL_DIR" ]; then
+        for d in /sys/class/backlight/*; do
+            if [ -f "$d/brightness" ] && [ -f "$d/max_brightness" ]; then FL_DIR=$d; break; fi
+        done
+    fi
+    FL_MAX=100
+    FL_SAVED=$(sed -n 's/^FrontLightLevel=//p' "$KOBO_CONF" 2>/dev/null | head -n 1 | tr -d '\r')
+    FL_STATE=$(sed -n 's/^FrontLightState=//p' "$KOBO_CONF" 2>/dev/null | head -n 1 | tr -d '\r')
+    if [ -n "$FL_DIR" ]; then
+        FL_MODE=sysfs
+        FL_MAX=$(cat "$FL_DIR/max_brightness" 2>/dev/null)
+        FL_LEVEL=$(cat "$FL_DIR/brightness" 2>/dev/null)
+    elif [ -x "$FRONTLIGHT" ] && [ -e "${NTX_IO:-/dev/ntx_io}" ]; then
+        FL_MODE=ioctl
+        FL_LEVEL=${FL_SAVED:-50}
+        [ "$FL_STATE" = false ] && FL_LEVEL=0
+    else
+        FL_MODE=none
+        FL_LEVEL=
+    fi
+    log "frontlight: mode=$FL_MODE level=${FL_LEVEL:-?} max=$FL_MAX (Nickel saved level=${FL_SAVED:-?} state=${FL_STATE:-?})"
+}
+
+set_frontlight() {
+    case "$FL_MODE" in
+        sysfs) echo "$1" > "$FL_DIR/brightness" ;;
+        ioctl) "$FRONTLIGHT" "$1"; log "frontlight helper: level $1, exit status $?" ;;
+    esac
+    FL_LEVEL=$1
+}
+
+toggle_frontlight() {
+    [ "$FL_MODE" = none ] && return 0
+    if [ "${FL_LEVEL:-0}" -gt 0 ]; then
+        FL_LAST=$FL_LEVEL
+        set_frontlight 0
+        log "frontlight off (was $FL_LAST)"
+    else
+        lvl=$FL_LAST
+        [ -n "$lvl" ] || { [ -n "$FL_SAVED" ] && lvl=$((FL_SAVED * FL_MAX / 100)); }
+        [ -n "$lvl" ] && [ "$lvl" -gt 0 ] 2>/dev/null || lvl=$((FL_MAX / 2))
+        set_frontlight "$lvl"
+        log "frontlight on ($lvl)"
+    fi
+}
+
+fb_save() {
+    ORIG_ROTA=$(cat /sys/class/graphics/fb0/rotate 2>/dev/null)
+    ORIG_BPP=$(cat /sys/class/graphics/fb0/bits_per_pixel 2>/dev/null)
+    log "framebuffer was rotation=$ORIG_ROTA bpp=$ORIG_BPP"
+}
+
+fb_restore() {
+    [ -n "$ORIG_BPP" ] && [ -n "$ORIG_ROTA" ] || return 0
+    "$FBDEPTH" -q -d "$ORIG_BPP" -r "$ORIG_ROTA"
+}
+
+# Rotates the framebuffer and reads the geometry fbink works with (viewWidth, glyphWidth, ...).
+fb_setup() {
+    "$FBDEPTH" -q -d "$DEPTH" -R "$ROTATION"
+    eval "$("$FBINK" -q -e 2>/dev/null)"
+    FB_W=${viewWidth:-$screenWidth}
+    FB_H=${viewHeight:-$screenHeight}
+    log "screen $ROTATION: ${screenWidth}x${screenHeight}, view ${FB_W}x${FB_H} at ${viewHoriOrigin:-0},${viewVertOrigin:-0}, glyph ${glyphWidth}x${glyphHeight}"
+}
+
+# Bar geometry for the current BAR_SIZE: one row of BAR_COLS cells: " LIGHT" on the left, X in the last cell.
+bar_geometry() {
+    CELL_W=$((glyphWidth * BAR_SIZE))
+    CELL_H=$((glyphHeight * BAR_SIZE))
+    BAR_COLS=$((FB_W / CELL_W))
+    # Hit areas are generous so a thumb can hit them: twice the bar height, LIGHT = first 7 cells, X = last 2 cells.
+    LIGHT_X1=$((${viewHoriOrigin:-0} + 7 * CELL_W))
+    HIT_X0=$((${viewHoriOrigin:-0} + (BAR_COLS - 2) * CELL_W))
+    HIT_Y1=$((${viewVertOrigin:-0} + 2 * CELL_H))
+}
+
+draw_bar() {
+    if ! bar_text; then
+        log "bar with size $BAR_SIZE failed, trying 4"
+        BAR_SIZE=4
+        bar_geometry
+        bar_text
+    fi
+}
+
+bar_text() {
+    spaces=$(printf "%$((BAR_COLS - 7))s" "")
+    "$FBINK" -q -W DU -y 0 -x 0 -S "$BAR_SIZE" -C WHITE -B BLACK " LIGHT${spaces}X"
+}
+
+hide_bar() {
+    show_frame "$CUR" 0
+    STATE=hidden
+    NEXT_AT=$(($(date +%s) + INTERVAL))
+}
+
+# show_frame FILE FLASH(0|1)
+show_frame() {
+    if [ "$2" = 1 ]; then
+        "$FBINK" -q -f -W GC16 -a -g file="$1"
+    else
+        "$FBINK" -q -W GC16 -a -g file="$1"
+    fi
+}
+
+next_frame() {
+    IDX=$((IDX % NFRAMES + 1))
+    CUR=$(sed -n "${IDX}p" "$FRAME_LIST")
+    if [ $((COUNT % FLASH_EVERY)) -eq 0 ]; then show_frame "$CUR" 1; else show_frame "$CUR" 0; fi
+    COUNT=$((COUNT + 1))
+}
+
+# Width and height of a PNG from its header (big-endian, bytes 16-23).
+png_size() {
+    set -- $(od -An -tu1 -j16 -N8 "$1" 2>/dev/null)
+    [ -n "$8" ] || return 1
+    PNG_W=$(($1 * 16777216 + $2 * 65536 + $3 * 256 + $4))
+    PNG_H=$(($5 * 16777216 + $6 * 65536 + $7 * 256 + $8))
+}
+
+cleanup() {
+    [ -n "$CLEANED" ] && return
+    CLEANED=1
+    trap '' EXIT INT TERM
+    log "cleanup: start"
+    touch "$CLEANUP_MARK"
+    stop_watchers
+    rm -f "$FIFO" "$FRAME_LIST"
+    if [ -n "$NICKEL_STOPPED" ]; then
+        # leave the light as it was when we started
+        { [ "$FL_MODE" = ioctl ] || [ "$FL_MODE" = sysfs ]; } && [ -n "$FL_START" ] && [ "$FL_LEVEL" != "$FL_START" ] && set_frontlight "$FL_START"
+        log "cleanup: restoring framebuffer"
+        fb_restore
+        "$FBINK" -q -c -m -M -W GC16 "Returning to Kobo..."
+        log "cleanup: starting Nickel"
+        nickel_start
+    fi
+    touch "$DONE_MARK"
+    rm -f "$PIDFILE"
+    log "finished after $COUNT frames"
+}
+
+# ---- probe / debug ---------------------------------------------------------
+
+if [ "$CMD" = probe ]; then
+    log "probe: firmware $(cut -d, -f3 /mnt/onboard/.kobo/version 2>/dev/null)"
+    log "PLATFORM=$PLATFORM WIFI_MODULE=$WIFI_MODULE INTERFACE=$INTERFACE"
+    for t in od dd awk sed killall pkill mkfifo usleep date wc cat; do
+        if command -v "$t" > /dev/null 2>&1; then log "have $t"; else log "MISSING $t"; fi
+    done
+    if read_timeout_works; then log "read -t works"; else log "MISSING working read -t"; fi
+    log "--- /proc/bus/input/devices"
+    cat /proc/bus/input/devices
+    find_input_devices
+    log "touch=$TOUCH_DEV keys=$KEY_DEV"
+    log "--- fbink -e"
+    "$FBINK" -q -e
+    log "fbdepth: bpp $("$FBDEPTH" -q -g) rotation $("$FBDEPTH" -q -o) canonical $("$FBDEPTH" -q -c)"
+    find_frontlight
+    for d in /sys/class/backlight/*; do log "backlight $d: brightness $(cat "$d/brightness" 2>/dev/null) max $(cat "$d/max_brightness" 2>/dev/null)"; done
+    log "env: NICKEL_HOME=${NICKEL_HOME:-<unset>} LANG=${LANG:-<unset>} DBUS=${DBUS_SESSION_BUS_ADDRESS:-<unset>}"
+    log "Nickel FrontLight settings: $(grep -i 'FrontLight' "$KOBO_CONF" 2>/dev/null | tr '\n' ' ')"
+    log "/dev/ntx_io: $(ls -l /dev/ntx_io 2>&1)"
     exit 0
 fi
 
-rm -f "$STOP"
-echo "$(date): start, up to $MAX_FRAMES frames" >> "$LOG"
-
-count=0
-while [ "$count" -lt "$MAX_FRAMES" ]; do
-    shown=0
-    for img in "$FRAMES"/*.png; do
-        [ -f "$img" ] || continue
-        [ -f "$STOP" ] && break 2
-        [ "$count" -ge "$MAX_FRAMES" ] && break 2
-        shown=1
-        if [ $((count % FLASH_EVERY)) -eq 0 ]; then FLASH="-f"; else FLASH=""; fi
-        count=$((count + 1))
-        "$FBINK" $FLASH -W GC16 -a -g file="$img" >> "$LOG" 2>&1
-        i=0
-        while [ "$i" -lt "$INTERVAL" ]; do
-            [ -f "$STOP" ] && break 3
-            sleep 1
-            i=$((i + 1))
-        done
+if [ "$CMD" = debug ]; then
+    find_input_devices
+    log "debug: touch=$TOUCH_DEV keys=$KEY_DEV rotation=$ROTATION, $DEBUG_SECONDS s. Tap the corners."
+    trap 'stop_watchers; rm -f "$FIFO"' EXIT
+    start_watchers || { log "cannot create $FIFO"; exit 1; }
+    end=$(($(date +%s) + DEBUG_SECONDS))
+    while [ "$(date +%s)" -lt "$end" ]; do
+        read -t 1 -r kind fx fy rx ry <&4 || continue
+        log "debug: $kind fb=$fx,$fy raw=$rx,$ry"
     done
-    if [ "$shown" -eq 0 ]; then
-        echo "$(date): no frames found in $FRAMES" >> "$LOG"
-        break
-    fi
-done
-echo "$(date): finished after $count frames" >> "$LOG"
+    exit 0
+fi
 
+# ---- the viewer ------------------------------------------------------------
+
+if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+    log "already running"
+    exit 0
+fi
+echo $$ > "$PIDFILE"
+rm -f "$STOP"
+
+ls -1 "$FRAMES"/*.png > "$FRAME_LIST" 2>/dev/null
+NFRAMES=$(wc -l < "$FRAME_LIST")
+if [ "$NFRAMES" -eq 0 ]; then
+    log "no frames found in $FRAMES"
+    rm -f "$PIDFILE" "$FRAME_LIST"
+    exit 1
+fi
+
+# Everything below must work before Nickel is stopped, otherwise the screen would be left without a UI.
+for t in killall pkill mkfifo dd sed wc; do
+    command -v "$t" > /dev/null 2>&1 || { log "missing $t, not starting"; rm -f "$PIDFILE" "$FRAME_LIST"; exit 1; }
+done
+[ -x "$FBINK" ] && [ -x "$FBDEPTH" ] || { log "fbink/fbdepth not executable, not starting"; rm -f "$PIDFILE" "$FRAME_LIST"; exit 1; }
+read_timeout_works || { log "read -t doesn't work in this sh, not starting"; rm -f "$PIDFILE" "$FRAME_LIST" "$FIFO"; exit 1; }
+find_input_devices
+[ -r "$TOUCH_DEV" ] && [ -r "$KEY_DEV" ] || { log "cannot read $TOUCH_DEV / $KEY_DEV, not starting"; rm -f "$PIDFILE" "$FRAME_LIST" "$FIFO"; exit 1; }
+
+# Landscape frames need a landscape framebuffer; portrait frames (the old render default) are shown as before.
+if png_size "$(sed -n 1p "$FRAME_LIST")" && [ "$PNG_H" -gt "$PNG_W" ] && [ "$ROTATION" != UR ]; then
+    log "frames are portrait (${PNG_W}x${PNG_H}); using ROTATION=UR. Re-render with --rotate 0 for landscape."
+    ROTATION=UR
+fi
+
+log "start: $NFRAMES frames, up to $MAX_FRAMES, ${INTERVAL}s each, rotation $ROTATION, touch=$TOUCH_DEV keys=$KEY_DEV"
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+trap '' HUP
+
+# Nickel needs a few variables from its own environment when it is restarted. Normally we inherit them from it
+# (NickelMenu spawns us); if not, take them from the running Nickel, as KOReader does.
+log "env: NICKEL_HOME=${NICKEL_HOME:-<unset>} LANG=${LANG:-<unset>} WIFI_MODULE=${WIFI_MODULE:-<unset>} INTERFACE=${INTERFACE:-<unset>}"
+if [ -z "$NICKEL_HOME" ] && pkill -0 nickel 2>/dev/null; then
+    export $(grep -s -E -e '^(DBUS_SESSION_BUS_ADDRESS|NICKEL_HOME|WIFI_MODULE|LANG|INTERFACE)=' "/proc/$(pidof -s nickel)/environ")
+    log "env from Nickel: NICKEL_HOME=${NICKEL_HOME:-<unset>} LANG=${LANG:-<unset>}"
+fi
+
+COUNT=0
+IDX=0
+CUR=
+STATE=hidden
+FL_LAST=
+find_frontlight
+FL_START=$FL_LEVEL
+fb_save
+start_watchdog
+nickel_stop
+NICKEL_STOPPED=1
+fb_setup
+bar_geometry
+start_watchers || exit 1
+
+next_frame
+NEXT_AT=$(($(date +%s) + INTERVAL))
+
+while :; do
+    [ -f "$STOP" ] && break
+    NOW=$(date +%s)
+    if [ "$STATE" = bar ]; then
+        [ "$NOW" -ge "$BAR_UNTIL" ] && hide_bar
+    elif [ "$NOW" -ge "$NEXT_AT" ]; then
+        [ "$COUNT" -ge "$MAX_FRAMES" ] && break
+        next_frame
+        NEXT_AT=$((NOW + INTERVAL))
+    fi
+
+    kind=
+    read -t 1 -r kind fx fy rx ry <&4 || continue
+    case "$kind" in
+        P) log "power button"; break ;;
+        L) toggle_frontlight ;;
+        T)
+            if [ "$STATE" = hidden ]; then
+                draw_bar
+                STATE=bar
+                BAR_SHOWN=$(date +%s)
+                BAR_UNTIL=$((BAR_SHOWN + BAR_SECONDS))
+            elif [ "$(date +%s)" -le "$BAR_SHOWN" ]; then
+                :   # the same finger still resting on the screen, not a new tap
+            elif [ "$fx" -lt 0 ]; then
+                log "exit (tap, no coordinates)"
+                break
+            elif [ "$fy" -gt "$HIT_Y1" ]; then
+                hide_bar                                  # tap below the bar
+            elif [ "$fx" -ge "$HIT_X0" ]; then
+                log "exit button"
+                break
+            elif [ "$fx" -lt "$LIGHT_X1" ]; then
+                toggle_frontlight
+                BAR_UNTIL=$(($(date +%s) + BAR_SECONDS))  # keep the bar while it's being used
+            else
+                hide_bar                                  # tap on the empty part of the bar
+            fi
+            ;;
+    esac
+done
