@@ -8,13 +8,21 @@ nickel_stop() {
     # Like KOReader: flush first (a killed Nickel can leave its database in a bad state), SIGTERM only, never SIGKILL.
     sync
     killall -q -TERM nickel hindenburg sickel fickel strickel fontickel adobehost foxitpdf iink fmon nanoclock.lua
+    # Nickel can need several seconds to shut down. If we carried on while it is still alive, it would keep drawing its
+    # 32-bit UI into our framebuffer (garbled screen, input still reaching it), so wait until it is really gone.
     n=0
     while pkill -0 nickel 2>/dev/null; do
-        [ "$n" -ge 15 ] && break
+        [ "$n" -ge 360 ] && break    # 90 s
         msleep 250
         n=$((n + 1))
     done
-    log "nickel_stop: waited $((n * 250)) ms, Nickel $(pkill -0 nickel 2>/dev/null && echo 'still exiting' || echo 'gone')"
+    if pkill -0 nickel 2>/dev/null; then
+        log "nickel_stop: Nickel still running after 90 s, sending SIGKILL"
+        killall -q -KILL nickel
+        msleep 1000
+    else
+        log "nickel_stop: Nickel gone after $((n * 250)) ms"
+    fi
     rm -f /tmp/nickel-hardware-status
 }
 
