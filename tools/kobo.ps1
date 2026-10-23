@@ -1,4 +1,4 @@
-# Remote control of the Kobo Aura over Wi-Fi: telnet (shell, as root, no password) plus nc for binary transfers.
+# Remote control of the Kobo Aura over Wi-Fi with SSH (key only; port 2222 from .adds/nm/ssh.ini: tap "SSH on" in NickelMenu after each reboot).
 #
 #   kobo.ps1 run "<command>"                  run a shell command, print its output
 #   kobo.ps1 deploy [-Frames]                 copy .adds/landscape (without frames unless -Frames) and .adds/nm/landscape.ini
@@ -10,85 +10,69 @@
 #   kobo.ps1 key power|light                  press the power or light button
 #   kobo.ps1 ping                             check that the Kobo answers on port 23
 #
-# The Kobo's address: -Kobo, or $env:KOBO_IP, default 192.0.2.1.
-# Needs the Kobo's telnet and nc (BusyBox) and tar.exe on the PC (Windows 10+).
+# The Kobo's address: -Kobo, or $env:KOBO_IP, or the last one found. Its DHCP address changes after every viewer run
+# (Nickel restarts Wi-Fi), so if nothing answers on port 2222 the local /24 networks are scanned for it.
+# Needs ssh.exe and tar.exe on the PC (Windows 10+) and the key ~/.ssh/kobo_rsa (or -Key).
 
 param(
     [Parameter(Position = 0)][string]$Cmd = 'help',
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)][string[]]$Rest,
-    [string]$Kobo = $(if ($env:KOBO_IP) { $env:KOBO_IP } else { '192.0.2.1' }),
+    [string]$Kobo = $env:KOBO_IP,
     [switch]$Frames,
     [int]$Lines = 40,
     [string]$Out = '',
-    [string]$Rot = 'CW'
+    [string]$Rot = 'CW',
+    [int]$Port = 2222,
+    [string]$Key = (Join-Path $HOME '.ssh\kobo_rsa')
 )
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Remote = '/mnt/onboard/.adds'
-$Latin1 = [Text.Encoding]::GetEncoding(28591)
 
-function Read-Until($stream, [string]$pattern, [int]$timeoutMs) {
-    $buf = New-Object byte[] 16384
-    $sb = New-Object Text.StringBuilder
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
-        if ($stream.DataAvailable) {
-            $n = $stream.Read($buf, 0, $buf.Length)
-            [void]$sb.Append($Latin1.GetString($buf, 0, $n))
-            if ($sb.ToString() -match $pattern) { return $sb.ToString() }
-        } else { Start-Sleep -Milliseconds 50 }
-    }
-    return $sb.ToString()
+$IpCache = Join-Path $env:TEMP 'kobo-ip.txt'
+
+function Test-Port([string]$ip, [int]$port, [int]$ms = 1500) {
+    $c = New-Object Net.Sockets.TcpClient
+    try { $t = $c.ConnectAsync($ip, $port); return ($t.Wait($ms) -and $c.Connected) } catch { return $false } finally { $c.Close() }
 }
+
+# Sets $script:Kobo to an address that answers on $Port, scanning the PC's /24 networks if the known one doesn't.
+function Find-Kobo {
+    if (-not $script:Kobo -and (Test-Path $IpCache)) { $script:Kobo = (Get-Content $IpCache -Raw).Trim() }
+    if ($script:Kobo -and (Test-Port $script:Kobo $Port)) { return }
+    $nets = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127|169\.254)\.' -and $_.PrefixLength -ge 16 } |
+        ForEach-Object { ($_.IPAddress -split '\.')[0..2] -join '.' } | Select-Object -Unique
+    foreach ($net in $nets) {
+        $jobs = 1..254 | ForEach-Object { $c = New-Object Net.Sockets.TcpClient; [pscustomobject]@{ ip = "$net.$_"; c = $c; t = $c.ConnectAsync("$net.$_", $Port) } }
+        Start-Sleep -Seconds 3
+        $hit = $jobs | Where-Object { $_.t.Status -eq 'RanToCompletion' -and $_.c.Connected } | Select-Object -First 1
+        $jobs | ForEach-Object { $_.c.Close() }
+        if ($hit) { $script:Kobo = $hit.ip; Set-Content $IpCache $hit.ip; Write-Host "Kobo found at $($hit.ip)"; return }
+    }
+    throw "No Kobo found on port $Port. Is Wi-Fi on and 'SSH on' tapped in NickelMenu?"
+}
+Find-Kobo
+$Ssh = @('-i', $Key, '-p', "$Port", '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=10', "root@$Kobo")
 
 # Runs one command line in a root shell; returns @{ Text; Exit }.
 function Invoke-Kobo([string]$command, [int]$timeoutMs = 20000) {
-    $client = New-Object Net.Sockets.TcpClient
-    $client.Connect($Kobo, 23)
-    $s = $client.GetStream()
-    try {
-        [void](Read-Until $s 'login: ' 5000)
-        $b = $Latin1.GetBytes("root`r`n"); $s.Write($b, 0, $b.Length)
-        [void](Read-Until $s '# $' 5000)
-        $b = $Latin1.GetBytes("$command; echo `"@@END@@`$?`"`r`n"); $s.Write($b, 0, $b.Length)
-        $raw = Read-Until $s '@@END@@\d+' $timeoutMs
-        $b = $Latin1.GetBytes("exit`r`n"); try { $s.Write($b, 0, $b.Length) } catch {}
-    } finally { $client.Close() }
-    $exit = if ($raw -match '@@END@@(\d+)') { [int]$Matches[1] } else { -1 }
-    $text = $raw -replace '\x1b\[[0-9;]*m', '' -replace '\r', ''
-    $lines = $text -split "`n"
-    # drop the echoed command line (first line) and the marker line
-    $keep = $lines | Select-Object -Skip 1 | Where-Object { $_ -notmatch '@@END@@|^\[root@kobo [^\]]*\]# *$' }
-    @{ Text = ($keep -join "`n").TrimEnd(); Exit = $exit }
+    $out = & ssh.exe @Ssh $command 2>&1
+    @{ Text = (($out | ForEach-Object { "$_" }) -join "`n").TrimEnd(); Exit = $LASTEXITCODE }
 }
 
+# Streams a local file into the stdin of a command on the Kobo (binary safe, through cmd.exe).
 function Send-File([string]$file, [string]$receiver) {
-    # Starts "nc -l ... | receiver" on the Kobo, then connects from here and streams the file.
-    $port = 9000
-    $r = Invoke-Kobo "(nc -l -p $port | $receiver; echo done > /tmp/kobo-rx) > /tmp/kobo-rx.log 2>&1 < /dev/null & rm -f /tmp/kobo-rx; sleep 1"
-    $c = New-Object Net.Sockets.TcpClient
-    $c.Connect($Kobo, $port)
-    $ns = $c.GetStream()
-    $fs = [IO.File]::OpenRead($file)
-    try { $fs.CopyTo($ns); $ns.Flush() } finally { $fs.Close(); $c.Close() }
-    for ($i = 0; $i -lt 30; $i++) {
-        $x = Invoke-Kobo 'cat /tmp/kobo-rx 2>/dev/null'
-        if ($x.Text -match 'done') { break }
-        Start-Sleep -Milliseconds 500
-    }
-    $log = (Invoke-Kobo 'cat /tmp/kobo-rx.log').Text
-    if ($log) { Write-Host $log }
+    $q = ($Ssh | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    cmd.exe /c "ssh.exe $q `"$receiver`" < `"$file`""
+    if ($LASTEXITCODE) { throw "transfer failed ($LASTEXITCODE)" }
 }
 
-function Get-FromKobo([string]$sourceCmd, [string]$dest, [int]$count) {
-    # "nc -l" on the Kobo sends the output of $sourceCmd to the first connection.
-    $port = 9001
-    [void](Invoke-Kobo "($sourceCmd | nc -l -p $port) > /dev/null 2>&1 < /dev/null & sleep 1")
-    $c = New-Object Net.Sockets.TcpClient
-    $c.Connect($Kobo, $port)
-    $fs = [IO.File]::Create($dest)
-    try { $c.GetStream().CopyTo($fs) } finally { $fs.Close(); $c.Close() }
+# Saves the stdout of a command on the Kobo to a local file.
+function Get-FromKobo([string]$sourceCmd, [string]$dest) {
+    $q = ($Ssh | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    cmd.exe /c "ssh.exe $q `"$sourceCmd`" > `"$dest`""
+    if ($LASTEXITCODE) { throw "download failed ($LASTEXITCODE)" }
 }
 
 function Format-Event([int]$type, [int]$code, [int]$value) {
@@ -142,7 +126,7 @@ switch ($Cmd) {
         $w, $h = ($g[1] -split ',') | ForEach-Object { [int]$_ }
         $stride = [int]$g[2]
         $raw = Join-Path $env:TEMP 'kobo-fb.raw'
-        Get-FromKobo "dd if=/dev/fb0 bs=$stride count=$h 2>/dev/null" $raw $h
+        Get-FromKobo "dd if=/dev/fb0 bs=$stride count=$h 2>/dev/null" $raw
         $data = [IO.File]::ReadAllBytes($raw)
         Add-Type -AssemblyName System.Drawing
         $bmp = New-Object Drawing.Bitmap $w, $h, ([Drawing.Imaging.PixelFormat]::Format24bppRgb)
@@ -175,9 +159,10 @@ switch ($Cmd) {
             default { throw "unknown rotation $Rot" }
         }
         # ABS_MT_POSITION_X/Y (53/54), ABS_MT_TOUCH_MAJOR (48), SYN; then lift (TOUCH_MAJOR 0), SYN. event1 = elan-touch.
-        Send-Events '/dev/input/event1' @(
-            @(3, 53, $rx), @(3, 54, $ry), @(3, 48, 10), @(0, 0, 0),
-            @(3, 48, 0), @(0, 0, 0))
+        # Each contact ends with SYN_MT_REPORT (0, 2) as the Aura's driver does. Down and lift are two writes, 100 ms apart.
+        Send-Events '/dev/input/event1' @(@(3, 53, $rx), @(3, 54, $ry), @(3, 48, 10), @(0, 2, 0), @(0, 0, 0))
+        Start-Sleep -Milliseconds 100
+        Send-Events '/dev/input/event1' @(@(3, 53, $rx), @(3, 54, $ry), @(3, 48, 0), @(0, 2, 0), @(0, 0, 0))
         "tap at $fx,$fy ($Rot) = raw $rx,$ry"
     }
     'key' {
