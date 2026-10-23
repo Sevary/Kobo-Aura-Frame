@@ -1,5 +1,6 @@
 #!/bin/sh
-# Shan Shui viewer for the Kobo Aura (N514). Started from NickelMenu.
+# Shan Shui viewer for the Kobo Aura (N514). Started from NickelMenu. The landscape is painted on the device by
+# bin/shanshui (LingDong's Shan Shui Infinite, ported to C), one frame ahead of the one on screen.
 #   run.sh [log] [MAX_FRAMES]   stop Nickel, show the frames, then give the screen back to Nickel;
 #                               "log" writes log.txt (off by default; probe and debug always log)
 #   run.sh stop           ask a running viewer to stop
@@ -12,14 +13,17 @@
 BASE=${BASE:-/mnt/onboard/.adds/ShanShui}
 FBDEPTH="$BASE/bin/fbdepth"
 FRONTLIGHT="$BASE/bin/frontlight"
-FRAMES="$BASE/frames"
+SHANSHUI="$BASE/bin/shanshui"
+GEN_DIR="/tmp/shanshui"     # the generator's frames (tmpfs), NNNNNN.pgm, and "want"
 LOG="$BASE/log.txt"
 STOP="$BASE/stop"
 FIFO="/tmp/shanshui.fifo"
 PIDFILE="/tmp/shanshui.pid"
 CLEANUP_MARK="/tmp/shanshui.cleanup"
 DONE_MARK="/tmp/shanshui.done"
-FRAME_LIST="/tmp/shanshui-frames.txt"
+# Generated frames are always landscape, 1024x758 (fb_setup scales them to fit in portrait).
+PNG_W=1024
+PNG_H=758
 
 export LD_LIBRARY_PATH="$BASE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
@@ -358,6 +362,10 @@ hide_bar() {
 # show_frame FILE FLASH(0|1). When the frames don't have the screen's orientation (after FLIP), they are scaled to fit,
 # centred on a cleared screen. With CLOCK_UPDATE=minute the info row stays on top of every frame.
 show_frame() {
+    if [ -z "$1" ]; then    # nothing painted yet
+        "$FBINK" $FBV -q -c -m -M -W GC16 "Painting the landscape..."
+        return
+    fi
     img="file=$1"
     opts="$FBV -q -W GC16 -a"
     [ "$2" = 1 ] && opts="$opts -f"
@@ -391,35 +399,79 @@ flip() {
     NEXT_AT=$((BAR_SHOWN + INTERVAL))
 }
 
-# show_step 1|-1: the next or previous frame (wrapping around). Every FLASH_EVERY-th frame shown, by timer or by tap,
-# gets a flashing refresh against ghosting.
+# ---- frames from the generator ----
+
+# bin/shanshui serve paints frame n (1, 2, ...) as $GEN_DIR/NNNNNN.pgm once n <= want + AHEAD, and keeps the last KEEP.
+start_generator() {
+    rm -rf "$GEN_DIR"
+    mkdir -p "$GEN_DIR" || return 1
+    echo 0 > "$GEN_DIR/want"
+    seed=${SEED:-$(date +%s)}
+    log "generator: seed $seed, step $STEP, keep $KEEP, ahead $AHEAD"
+    gen_out=/dev/null
+    [ -n "$LOG_ON" ] && gen_out=$LOG
+    gen_nice=
+    command -v nice > /dev/null 2>&1 && gen_nice="nice -n $GEN_NICE"
+    $gen_nice "$SHANSHUI" serve --seed "$seed" --step "$STEP" --dir "$GEN_DIR" --keep "$KEEP" --ahead "$AHEAD" \
+        --pid $$ >> "$gen_out" 2>&1 < /dev/null &
+    GEN_PID=$!
+}
+
+# Stops the generator and waits for it, so it doesn't keep log.txt on /mnt/onboard open.
+stop_generator() {
+    if [ -n "$GEN_PID" ]; then
+        kill "$GEN_PID" 2>/dev/null
+        wait "$GEN_PID" 2>/dev/null
+        GEN_PID=
+    fi
+    rm -rf "$GEN_DIR"
+}
+
+frame_path() {
+    printf '%s/%06d.pgm' "$GEN_DIR" "$1"
+}
+
+# show_step 1|-1: the next or previous frame, if the generator has it (it keeps the last KEEP). Returns 1 if not.
+# Every FLASH_EVERY-th frame shown, by timer or by tap, gets a flashing refresh against ghosting.
 show_step() {
-    IDX=$(((IDX - 1 + $1 + NFRAMES) % NFRAMES + 1))
-    CUR=$(sed -n "${IDX}p" "$FRAME_LIST")
+    n=$((IDX + $1))
+    [ "$n" -ge 1 ] || return 1
+    f=$(frame_path "$n")
+    [ -f "$f" ] || return 1
+    IDX=$n
+    CUR=$f
+    if [ "$IDX" -gt "$TOP" ]; then
+        TOP=$IDX
+        echo "$TOP" > "$GEN_DIR/want.tmp" && mv -f "$GEN_DIR/want.tmp" "$GEN_DIR/want"
+    fi
     if [ $((FLIPS % FLASH_EVERY)) -eq 0 ]; then show_frame "$CUR" 1; else show_frame "$CUR" 0; fi
     FLIPS=$((FLIPS + 1))
 }
 
-# The timer's next frame. Only these count towards MAX_FRAMES; frames chosen by tap don't shorten the run.
+# The timer's next frame. If the generator isn't done with it, the main loop tries again every second.
+# Only these count towards MAX_FRAMES; frames chosen by tap don't shorten the run.
 next_frame() {
-    show_step 1
-    COUNT=$((COUNT + 1))
+    if show_step 1; then
+        [ -n "$WAITING" ] && log "frame $IDX ready after waiting"
+        WAITING=
+        COUNT=$((COUNT + 1))
+        return 0
+    fi
+    [ -z "$WAITING" ] && log "frame $((IDX + 1)) not ready yet, waiting for the generator"
+    WAITING=1
+    return 1
 }
 
 # A tap on the left or right quarter: one frame back or forward, then the timer starts again from now.
 tap_step() {
-    show_step "$1"
-    log "tap: frame $IDX of $NFRAMES"
+    if show_step "$1"; then
+        log "tap: frame $IDX (newest $TOP)"
+    else
+        log "tap: frame $((IDX + $1)) not available"
+        show_frame "$CUR" 0
+    fi
     STATE=hidden
     NEXT_AT=$(($(date +%s) + INTERVAL))
-}
-
-# Width and height of a PNG from its header (big-endian, bytes 16-23).
-png_size() {
-    set -- $(od -An -tu1 -j16 -N8 "$1" 2>/dev/null)
-    [ -n "$8" ] || return 1
-    PNG_W=$(($1 * 16777216 + $2 * 65536 + $3 * 256 + $4))
-    PNG_H=$(($5 * 16777216 + $6 * 65536 + $7 * 256 + $8))
 }
 
 cleanup() {
@@ -430,8 +482,9 @@ cleanup() {
     log "cleanup: start"
     touch "$CLEANUP_MARK"
     stop_watchers
+    stop_generator
     exec 4<&-               # the FIFO, so Nickel doesn't inherit it
-    rm -f "$FIFO" "$FRAME_LIST"
+    rm -f "$FIFO"
     if [ -n "$NICKEL_STOPPED" ]; then
         # leave the light as it was when we started
         { [ "$FL_MODE" = ioctl ] || [ "$FL_MODE" = sysfs ]; } && [ -n "$FL_START" ] && [ "$FL_LEVEL" != "$FL_START" ] && set_frontlight "$FL_START"
@@ -496,36 +549,22 @@ fi
 echo $$ > "$PIDFILE"
 rm -f "$STOP"
 
-ls -1 "$FRAMES"/*.png > "$FRAME_LIST" 2>/dev/null
-NFRAMES=$(wc -l < "$FRAME_LIST")
-if [ "$NFRAMES" -eq 0 ]; then
-    log "no frames found in $FRAMES"
-    rm -f "$PIDFILE" "$FRAME_LIST"
-    exit 1
-fi
-
 # Everything below must work before Nickel is stopped, otherwise the screen would be left without a UI.
 for t in killall pkill mkfifo dd sed wc; do
-    command -v "$t" > /dev/null 2>&1 || { log "missing $t, not starting"; rm -f "$PIDFILE" "$FRAME_LIST"; exit 1; }
+    command -v "$t" > /dev/null 2>&1 || { log "missing $t, not starting"; rm -f "$PIDFILE"; exit 1; }
 done
-[ -x "$FBINK" ] && [ -x "$FBDEPTH" ] || { log "fbink/fbdepth not executable, not starting"; rm -f "$PIDFILE" "$FRAME_LIST"; exit 1; }
-read_timeout_works || { log "read -t doesn't work in this sh, not starting"; rm -f "$PIDFILE" "$FRAME_LIST" "$FIFO"; exit 1; }
+[ -x "$FBINK" ] && [ -x "$FBDEPTH" ] || { log "fbink/fbdepth not executable, not starting"; rm -f "$PIDFILE"; exit 1; }
+# The generator must work on this Kobo: its libm, PRNG and memory checks, quietly.
+"$SHANSHUI" selftest -q || { log "bin/shanshui selftest failed, not starting"; rm -f "$PIDFILE"; exit 1; }
+read_timeout_works || { log "read -t doesn't work in this sh, not starting"; rm -f "$PIDFILE" "$FIFO"; exit 1; }
 find_input_devices
-[ -r "$TOUCH_DEV" ] && [ -r "$KEY_DEV" ] || { log "cannot read $TOUCH_DEV / $KEY_DEV, not starting"; rm -f "$PIDFILE" "$FRAME_LIST" "$FIFO"; exit 1; }
+[ -r "$TOUCH_DEV" ] && [ -r "$KEY_DEV" ] || { log "cannot read $TOUCH_DEV / $KEY_DEV, not starting"; rm -f "$PIDFILE" "$FIFO"; exit 1; }
 
 # FLIP switches between UR and this landscape rotation (the configured one, if it is a landscape one).
 case "$ROTATION" in CW | CCW) LANDSCAPE_ROT=$ROTATION ;; *) LANDSCAPE_ROT=CW ;; esac
 BAR_SIZE_CFG=$BAR_SIZE
 
-# Landscape frames need a landscape framebuffer; portrait frames (the old render default) are shown as before.
-PNG_W=
-PNG_H=
-if png_size "$(sed -n 1p "$FRAME_LIST")" && [ "$PNG_H" -gt "$PNG_W" ] && [ "$ROTATION" != UR ]; then
-    log "frames are portrait (${PNG_W}x${PNG_H}); using ROTATION=UR. Re-render with --rotate 0 for landscape."
-    ROTATION=UR
-fi
-
-log "start: $NFRAMES frames, up to $MAX_FRAMES, ${INTERVAL}s each, rotation $ROTATION, touch=$TOUCH_DEV keys=$KEY_DEV"
+log "start: up to $MAX_FRAMES frames (0 = endless), ${INTERVAL}s each, rotation $ROTATION, touch=$TOUCH_DEV keys=$KEY_DEV"
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 trap : HUP           # no-op handler rather than 'ignore', so nothing we start inherits an ignored SIGHUP
@@ -541,6 +580,9 @@ fi
 COUNT=0
 FLIPS=0
 IDX=0
+TOP=0
+WAITING=
+GEN_PID=
 CUR=
 STATE=hidden
 FL_LAST=
@@ -555,6 +597,7 @@ fi
 fb_save
 start_watchdog
 log_procs "before stopping Nickel"
+start_generator || { log "cannot create $GEN_DIR, not starting"; exit 1; }    # paints while Nickel shuts down
 "$FBINK" -q -W DU -y 1 -m "Starting Shan Shui..."
 nickel_stop || { "$FBINK" -q -W DU -y 1 -m "Shan Shui: Nickel did not exit, not starting"; exit 1; }
 NICKEL_STOPPED=1
@@ -562,6 +605,7 @@ fb_setup
 bar_geometry
 start_watchers || exit 1
 
+show_frame "" 1     # "Painting the landscape..." until the first frame is there
 next_frame
 NEXT_AT=$(($(date +%s) + INTERVAL))
 BAT_NEXT=$(($(date +%s) + BATTERY_CHECK))
@@ -586,10 +630,9 @@ while :; do
     fi
     if [ "$STATE" = bar ]; then
         [ "$NOW" -ge "$BAR_UNTIL" ] && hide_bar
-    elif [ "$NOW" -ge "$NEXT_AT" ]; then
-        [ "$COUNT" -ge "$MAX_FRAMES" ] && break
-        next_frame
-        NEXT_AT=$((NOW + INTERVAL))
+    elif [ -n "$WAITING" ] || [ "$NOW" -ge "$NEXT_AT" ]; then
+        [ "$MAX_FRAMES" -gt 0 ] && [ "$COUNT" -ge "$MAX_FRAMES" ] && break
+        next_frame && NEXT_AT=$((NOW + INTERVAL))
     fi
 
     kind=

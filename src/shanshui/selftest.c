@@ -156,6 +156,7 @@ int selftest(int argc, char **argv, const char *banner)
     } else {
         double t = kobo_now();
         memset(big, 0x5a, MB << 20);
+        __asm__ volatile("" : : "r"(big) : "memory");   // or GCC drops the memset: nothing reads the buffer
         int ok = big[0] == 0x5a && big[(MB << 20) - 1] == 0x5a;
         say("  %s  malloc + fill %d MB in %.0f ms\n", ok ? "ok  " : "FAIL", MB, (kobo_now() - t) * 1000);
         failed += !ok;

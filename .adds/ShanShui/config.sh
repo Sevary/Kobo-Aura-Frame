@@ -3,8 +3,15 @@
 # Timing
 : "${INTERVAL:=20}"        # seconds per frame
 : "${FLASH_EVERY:=10}"     # full flashing refresh every N frames, against ghosting
-: "${MAX_FRAMES:=120}"     # 120 frames x 20 s = 40 minutes, then back to Nickel
+: "${MAX_FRAMES:=120}"     # 120 frames x 20 s = 40 minutes, then back to Nickel; 0 = endless
 : "${BAR_SECONDS:=10}"     # how long the control bar stays after a tap
+
+# Generator (bin/shanshui serve). SEED empty = a new landscape on every start (the time); set it to repeat one.
+: "${SEED:=}"
+: "${STEP:=200}"           # how far the view moves per frame, in landscape units (the view is 946 wide)
+: "${KEEP:=10}"            # frames kept for going back with left taps (in /tmp, 0.8 MB each)
+: "${AHEAD:=1}"            # frames painted ahead of the newest one shown
+: "${GEN_NICE:=10}"        # the generator's priority (nice), so taps and the bar stay responsive
 
 # Screen. ROTATION is a canonical fbdepth rotation: UR (portrait), CW, UD or CCW.
 # Frames are landscape images, so use CW or CCW. If the picture is upside down, switch to the other one.
