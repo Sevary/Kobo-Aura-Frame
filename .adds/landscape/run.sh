@@ -196,6 +196,37 @@ step_frontlight() {
     log "frontlight $old -> $lvl"
 }
 
+# ---- battery ---------------------------------------------------------------
+
+# Sets BAT_DIR: the configured one, the Aura's mc13892_bat (what KOReader uses), else the first battery with a capacity.
+find_battery() {
+    BAT_DIR=$BATTERY_DIR
+    [ -z "$BAT_DIR" ] && [ -r /sys/class/power_supply/mc13892_bat/capacity ] && BAT_DIR=/sys/class/power_supply/mc13892_bat
+    if [ -z "$BAT_DIR" ]; then
+        for d in /sys/class/power_supply/*; do
+            if [ -r "$d/capacity" ] && [ "$(cat "$d/type" 2>/dev/null)" = Battery ]; then BAT_DIR=$d; break; fi
+        done
+    fi
+    battery_read
+    log "battery: ${BAT_DIR:-none} ${BAT_PCT:-?}% ${BAT_STATUS:-?}, low at ${BATTERY_LOW}%"
+}
+
+# Sets BAT_PCT (empty if unknown) and BAT_STATUS (Charging, Discharging, Full, ...).
+battery_read() {
+    BAT_PCT=
+    BAT_STATUS=
+    [ -n "$BAT_DIR" ] || return 0
+    BAT_PCT=$(cat "$BAT_DIR/capacity" 2>/dev/null)
+    BAT_STATUS=$(cat "$BAT_DIR/status" 2>/dev/null)
+    case "$BAT_PCT" in "" | *[!0-9]*) BAT_PCT= ;; esac
+}
+
+# True if the battery is known to be at or below BATTERY_LOW and not being charged.
+battery_low() {
+    battery_read
+    [ -n "$BAT_PCT" ] && [ "$BAT_PCT" -le "$BATTERY_LOW" ] && [ "$BAT_STATUS" != Charging ]
+}
+
 fb_save() {
     ORIG_ROTA=$(cat /sys/class/graphics/fb0/rotate 2>/dev/null)
     ORIG_BPP=$(cat /sys/class/graphics/fb0/bits_per_pixel 2>/dev/null)
@@ -217,7 +248,8 @@ fb_setup() {
 }
 
 # Bar geometry for the current BAR_SIZE: one row of BAR_COLS cells:
-#   cell 0-2 " - ", cell 3-5 the level ("  5", " 47", "100", "OFF"), cell 6-7 " +", X in the last cell.
+#   cell 0-2 " - ", cell 3-5 the level ("  5", " 47", "100", "OFF"), cell 6-7 " +", X in the last cell,
+#   the battery level before X (or on a second row if the screen is too narrow).
 bar_geometry() {
     CELL_W=$((glyphWidth * BAR_SIZE))
     CELL_H=$((glyphHeight * BAR_SIZE))
@@ -253,8 +285,17 @@ bar_text() {
     elif [ "${FL_LEVEL:-0}" -eq 0 ]; then lvl="OFF"
     else lvl=$(printf "%3d" $((FL_LEVEL * 100 / FL_MAX)))
     fi
-    spaces=$(printf "%$((BAR_COLS - 9))s" "")
-    "$FBINK" -q -W DU -y 0 -x 0 -S "$BAR_SIZE" -C WHITE -B BLACK " - ${lvl} +${spaces}X"
+    battery_read
+    bat=
+    [ -n "$BAT_PCT" ] && bat=$(printf "%4s" "${BAT_PCT}%")
+    # The battery goes between + and X when the row has room (16 cells, landscape), else on a second row, which is
+    # still inside the bar's hit area (two rows high).
+    if [ -n "$bat" ] && [ "$BAR_COLS" -ge 16 ]; then right="$bat  X"; else right="X"; fi
+    spaces=$(printf "%$((BAR_COLS - 8 - ${#right}))s" "")
+    "$FBINK" -q -W DU -y 0 -x 0 -S "$BAR_SIZE" -C WHITE -B BLACK " - ${lvl} +${spaces}${right}" || return
+    if [ -n "$bat" ] && [ "$BAR_COLS" -lt 16 ]; then
+        "$FBINK" -q -W DU -y 1 -x 0 -S "$BAR_SIZE" -C WHITE -B BLACK "$(printf "%-${BAR_COLS}s" " BAT $bat")"
+    fi
 }
 
 # After a bar cell was used: show the new level and keep the bar while it's being used.
@@ -324,7 +365,7 @@ cleanup() {
         { [ "$FL_MODE" = ioctl ] || [ "$FL_MODE" = sysfs ]; } && [ -n "$FL_START" ] && [ "$FL_LEVEL" != "$FL_START" ] && set_frontlight "$FL_START"
         log "cleanup: restoring framebuffer"
         fb_restore
-        "$FBINK" -q -c -m -M -W GC16 "Returning to Kobo..."
+        "$FBINK" -q -c -m -M -W GC16 "${EXIT_MSG:-Returning to Kobo...}"
         log "cleanup: starting Nickel"
         nickel_start
         msleep 3000
@@ -352,6 +393,7 @@ if [ "$CMD" = probe ]; then
     "$FBINK" -q -e
     log "fbdepth: bpp $("$FBDEPTH" -q -g) rotation $("$FBDEPTH" -q -o) canonical $("$FBDEPTH" -q -c)"
     find_frontlight
+    find_battery
     for d in /sys/class/backlight/*; do log "backlight $d: brightness $(cat "$d/brightness" 2>/dev/null) max $(cat "$d/max_brightness" 2>/dev/null)"; done
     log "env: NICKEL_HOME=${NICKEL_HOME:-<unset>} LANG=${LANG:-<unset>} DBUS=${DBUS_SESSION_BUS_ADDRESS:-<unset>}"
     log "Nickel FrontLight settings: $(grep -i 'FrontLight' "$KOBO_CONF" 2>/dev/null | tr '\n' ' ')"
@@ -426,6 +468,12 @@ STATE=hidden
 FL_LAST=
 find_frontlight
 FL_START=$FL_LEVEL
+find_battery
+if battery_low; then
+    log "battery at ${BAT_PCT}%, not starting"
+    "$FBINK" -q -W DU -y 1 -m "Landscape: battery low (${BAT_PCT}%), please charge"
+    exit 0
+fi
 fb_save
 start_watchdog
 log_procs "before stopping Nickel"
@@ -438,10 +486,19 @@ start_watchers || exit 1
 
 next_frame
 NEXT_AT=$(($(date +%s) + INTERVAL))
+BAT_NEXT=$(($(date +%s) + BATTERY_CHECK))
 
 while :; do
     [ -f "$STOP" ] && break
     NOW=$(date +%s)
+    if [ "$NOW" -ge "$BAT_NEXT" ]; then
+        BAT_NEXT=$((NOW + BATTERY_CHECK))
+        if battery_low; then
+            log "battery at ${BAT_PCT}% (${BAT_STATUS:-?}), returning to Nickel"
+            EXIT_MSG="Battery low (${BAT_PCT}%). Returning to Kobo..."
+            break
+        fi
+    fi
     if [ "$STATE" = bar ]; then
         [ "$NOW" -ge "$BAR_UNTIL" ] && hide_bar
     elif [ "$NOW" -ge "$NEXT_AT" ]; then

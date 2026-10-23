@@ -19,6 +19,11 @@
 # Frontlight directory under /sys/class/backlight (empty = first one found; "run.sh probe" lists them).
 : "${FRONTLIGHT_DIR:=}"
 
+# Battery guard: at or below BATTERY_LOW percent (and not charging) the viewer doesn't start, or returns to Nickel.
+: "${BATTERY_LOW:=10}"
+: "${BATTERY_CHECK:=60}"   # seconds between checks while running
+: "${BATTERY_DIR:=}"       # /sys/class/power_supply/... (empty = mc13892_bat, the Aura's, else the first battery found)
+
 # What to do when leaving: "nickel" restarts Nickel (with a reboot if it doesn't come back), "reboot" always reboots.
 : "${NICKEL_RESTART:=nickel}"
 
