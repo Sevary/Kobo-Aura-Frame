@@ -10,7 +10,7 @@ The existing viewer (Nickel handling, input, bar, light, battery, flip) stays as
 
 Decision (from you): **port the generator to C.**
 
-## Phase 0: scaffold the new app (do first)
+## Phase 0: scaffold the new app (done)
 
 1. Create `.adds/ShanShui/` as a copy of the working viewer:
    - `run.sh`, `config.sh`, `input.sh`, `nickel.sh`
@@ -25,7 +25,11 @@ Decision (from you): **port the generator to C.**
 4. Fix `.gitattributes`. Since the rename, the `.adds/nm/landscape` rule matches nothing, so the menu files may be checked out with CRLF. Replace it with `.adds/nm/*.ini text eol=lf`.
 5. Update `HANDOFF.md`: there is an ARM compiler, and the new app exists.
 
-## Phase 1: toolchain and a "hello" binary on the device
+## Phase 1: toolchain and a "hello" binary on the device (built; not yet run on the device)
+
+As built: `selftest` checks the device's libm (15 values) and the PRNG (`prng.c`, already the real Phase 2 module) bit for bit against values taken from Chrome. It also allocates and fills 16 MB (not 64 MB: Nickel keeps running during the test), times `sin`/`cos` and the PRNG, and writes `test.pgm`. The PRNG port reproduces the browser's values in Python. Menu entries: `Shan Shui selftest` (`cmd_output`, under 10 s; writes `selftest.txt` and `test.pgm` to `.adds/ShanShui`, then shows everything except the passed checks) and `Shan Shui test image` (shows `test.pgm` with fbink).
+
+Original plan:
 
 New tracked source tree `src/shanshui/`, built by `tools/build-shanshui.sh` (bash, like `tools/make-frontlight.sh`) into `.adds/ShanShui/bin/shanshui`:
 
