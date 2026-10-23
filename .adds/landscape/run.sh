@@ -253,16 +253,40 @@ fb_setup() {
         [ "$png_wide" != "$fb_wide" ] && FIT=1
     fi
     log "screen $ROTATION: ${screenWidth}x${screenHeight}, view ${FB_W}x${FB_H} at ${viewHoriOrigin:-0},${viewVertOrigin:-0}, glyph ${glyphWidth}x${glyphHeight}, fit frames $FIT"
-    # FBInk v1.25 on the Aura reports (and draws at) a bogus horizontal origin after rotating to landscape: CW gives
-    # "view 1014x758 at 246,3", a view that sticks out of the 1024 px screen. Then use the real origin (the 10 hidden
-    # bezel pixels are on the right in CW, on the left in CCW, going by the touch mapping) and shift everything fbink
-    # draws by SHIFT_X (-X for text, x= for images).
+    # FBInk v1.25 on the Aura reports (and draws at) a bogus horizontal origin in CW: "view 1014x758 at 246,3", a view
+    # that sticks out of the 1024 px screen (246 is -10 in its uint8_t origin). It doesn't draw text left of that
+    # origin, so shifting text back (-X) loses its first 246 px. rotate_to avoids such a rotation when it can; if not,
+    # use the real origin (the 10 hidden bezel pixels are on the right in CW, on the left in CCW, going by the touch
+    # mapping) and shift everything fbink draws by SHIFT_X (-X for text, x= for images) as a best effort.
     VIEW_X=${viewHoriOrigin:-0}
+    VIEW_BAD=0
     if [ -n "$screenWidth" ] && [ $((VIEW_X + FB_W)) -gt "$screenWidth" ]; then
+        VIEW_BAD=1
         if [ "$ROTATION" = CCW ]; then VIEW_X=$((screenWidth - FB_W)); else VIEW_X=0; fi
-        log "fbink's view origin x=${viewHoriOrigin} is off screen, using x=$VIEW_X"
+        log "fbink's view origin x=${viewHoriOrigin} is off screen in $ROTATION"
     fi
     SHIFT_X=$((VIEW_X - ${viewHoriOrigin:-0}))
+}
+
+# rotate_to ROT: fb_setup for ROT. A landscape rotation that FBInk gets wrong (see fb_setup) is swapped for the other
+# landscape one, which is then kept for later flips.
+rotate_to() {
+    ROTATION=$1
+    fb_setup
+    [ "$VIEW_BAD" = 1 ] || return 0
+    case "$ROTATION" in
+        CW) other=CCW ;;
+        CCW) other=CW ;;
+        *) return 0 ;;
+    esac
+    log "trying $other instead of $ROTATION"
+    ROTATION=$other
+    fb_setup
+    if [ "$VIEW_BAD" = 0 ]; then
+        LANDSCAPE_ROT=$ROTATION
+    else
+        log "both landscape rotations are off, shifting by $SHIFT_X (the start of the bar may be cut off)"
+    fi
 }
 
 # The bar has two rows:
@@ -360,12 +384,12 @@ show_frame() {
 # The touch mapping depends on the rotation, so the input watchers are restarted.
 flip() {
     case "$ROTATION" in
-        UR | UD) ROTATION=$LANDSCAPE_ROT ;;
-        *) ROTATION=UR ;;
+        UR | UD) to=$LANDSCAPE_ROT ;;
+        *) to=UR ;;
     esac
     stop_watchers
     exec 4<&-
-    fb_setup
+    rotate_to "$to"
     BAR_SIZE=$BAR_SIZE_CFG
     bar_geometry
     start_watchers || { log "flip: cannot restart the input watchers"; exit 1; }
@@ -544,7 +568,7 @@ log_procs "before stopping Nickel"
 "$FBINK" -q -W DU -y 1 -m "Starting Landscape..."
 nickel_stop || { "$FBINK" -q -W DU -y 1 -m "Landscape: Nickel did not exit, not starting"; exit 1; }
 NICKEL_STOPPED=1
-fb_setup
+rotate_to "$ROTATION"
 bar_geometry
 start_watchers || exit 1
 
