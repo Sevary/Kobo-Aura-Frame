@@ -23,6 +23,7 @@ typedef struct Chunk {
     uint32_t bytes, hash;   // trace mode: length and FNV-1a of the chunk's SVG text
     int id;                 // creation order
     unsigned long size;     // bytes allocated for it
+    double bx0, bx1;        // horizontal extent of its drawing, in landscape units (strokes included)
 } Chunk;
 
 typedef struct Mem {

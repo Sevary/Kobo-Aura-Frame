@@ -8,15 +8,22 @@
 
 # Generator (bin/shanshui serve). SEED empty = a new landscape on every start (the time); set it to repeat one.
 : "${SEED:=}"
-: "${STEP:=200}"           # how far the view moves per frame, in landscape units (the view is 946 wide)
+: "${STEP:=25}"            # how far the view moves per frame, in landscape units (the view is 700 high, 523 wide in
+                           # portrait, 936 in landscape); 25 = 36 px in portrait
 : "${KEEP:=10}"            # frames kept for going back with left taps (in /tmp, 0.8 MB each)
 : "${AHEAD:=1}"            # frames painted ahead of the newest one shown
 : "${GEN_NICE:=10}"        # the generator's priority (nice), so taps and the bar stay responsive
+: "${MARGIN:=20}"          # percent of the view painted ahead on each side, so scrolling only paints a strip
+# Darker than the browser: INK is the grey the generator's usual ink (rgb 100) becomes (0 = black, 100 = browser),
+# INK_ALPHA multiplies every stroke's opacity.
+: "${INK:=0}"
+: "${INK_ALPHA:=1.5}"
 
-# Screen. ROTATION is a canonical fbdepth rotation: UR (portrait), CW, UD or CCW.
-# Frames are landscape images, so use CW or CCW. If the picture is upside down, switch to the other one.
-# The bar's FLIP button switches between UR and this landscape rotation (CW if ROTATION is a portrait one).
-: "${ROTATION:=CW}"
+# Screen. ROTATION is a canonical fbdepth rotation: UR (portrait), CW, UD or CCW. The generator paints for whatever
+# the screen is: in portrait the landscape fills the height and is cut at the sides. If a landscape rotation shows the
+# picture upside down, use the other one. FLIP switches between UR and the landscape rotation (CW if ROTATION is a
+# portrait one).
+: "${ROTATION:=UR}"
 : "${DEPTH:=8}"            # framebuffer bit depth while the viewer runs (restored on exit)
 
 # Control bar, two rows. Info row: time and battery, fbink font scale INFO_SIZE (3 -> 24 px high).

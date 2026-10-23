@@ -28,21 +28,64 @@ static inline int iceil(float v)
 static inline float fmin2(float a, float b) { return a < b ? a : b; }
 static inline float fmax2(float a, float b) { return a > b ? a : b; }
 
-void canvas_init(Canvas *c, int w, int h)
+void canvas_init(Canvas *c, int w, int h, double s)
 {
     memset(c, 0, sizeof *c);
     c->w = w;
     c->h = h;
+    c->s = s;
     c->px = malloc((size_t)w * h * sizeof *c->px);
+    c->ink_k = 1;
+    c->alpha_k = 1;
+    canvas_clear_cols(c, 0, w);
 }
 
-void canvas_begin(Canvas *c, double viewx, double vw, double vh)
+void canvas_free(Canvas *c)
 {
-    for (int i = 0; i < c->w * c->h; i++)
-        c->px[i] = 65535;
-    c->viewx = viewx;
-    c->sx = c->w / vw;
-    c->sy = c->h / vh;
+    free(c->px);
+    free(c->acc);
+    memset(c, 0, sizeof *c);
+}
+
+void canvas_set_tone(Canvas *c, int ink, double alpha)
+{
+    c->ink_k = (255.0f - ink) / (255.0f - 100.0f);
+    c->alpha_k = (float)alpha;
+}
+
+void canvas_clear_cols(Canvas *c, int a, int b)
+{
+    if (a < 0)
+        a = 0;
+    if (b > c->w)
+        b = c->w;
+    for (int y = 0; y < c->h && a < b; y++) {
+        uint16_t *row = c->px + (size_t)y * c->w;
+        for (int x = a; x < b; x++)
+            row[x] = 65535;
+    }
+    c->cx0 = a;
+    c->cx1 = b;
+}
+
+void canvas_shift(Canvas *c, long dp)
+{
+    c->p0 += dp;
+    if (dp >= c->w || -dp >= c->w) {
+        canvas_clear_cols(c, 0, c->w);
+        return;
+    }
+    for (int y = 0; y < c->h; y++) {
+        uint16_t *row = c->px + (size_t)y * c->w;
+        if (dp > 0)
+            memmove(row, row + dp, (c->w - dp) * sizeof *row);
+        else if (dp < 0)
+            memmove(row - dp, row, (c->w + dp) * sizeof *row);
+    }
+    if (dp > 0)
+        canvas_clear_cols(c, c->w - (int)dp, c->w);
+    else if (dp < 0)
+        canvas_clear_cols(c, 0, (int)-dp);
 }
 
 // ---- one shape's coverage: a bounding box [bx0, bx0 + bw) x [by0, by0 + bh) of accumulation cells ----
@@ -161,12 +204,12 @@ static int acc_begin(Canvas *c, Acc *A, float minx, float miny, float maxx, floa
         return 0;   // NaN or absurd coordinates
     int x0 = ifloor(minx), y0 = ifloor(miny);
     int x1 = iceil(maxx) + 1, y1 = iceil(maxy) + 1;
-    if (x0 < 0)
-        x0 = 0;
+    if (x0 < c->cx0)
+        x0 = c->cx0;
     if (y0 < 0)
         y0 = 0;
-    if (x1 > c->w)
-        x1 = c->w;
+    if (x1 > c->cx1)
+        x1 = c->cx1;
     if (y1 > c->h)
         y1 = c->h;
     if (x0 >= x1 || y0 >= y1)
@@ -208,9 +251,18 @@ static void acc_composite(Canvas *c, const Acc *A, int g, float alpha)
     }
 }
 
-static int grey_of(const uint8_t rgba[4])
+// Grey of a CSS colour, after the ink tone: the browser's greys darkened towards black, white kept white.
+static int grey_of(const Canvas *c, const uint8_t rgba[4])
 {
-    return (rgba[0] * 299 + rgba[1] * 587 + rgba[2] * 114 + 500) / 1000;
+    int g = (rgba[0] * 299 + rgba[1] * 587 + rgba[2] * 114 + 500) / 1000;
+    float t = 255 - (255 - g) * c->ink_k;
+    return t < 0 ? 0 : t > 255 ? 255 : (int)(t + 0.5f);
+}
+
+static float alpha_of(const Canvas *c, const uint8_t rgba[4])
+{
+    float a = rgba[3] / 255.0f * c->alpha_k;
+    return a > 1 ? 1 : a;
 }
 
 // ---- shapes ----
@@ -226,8 +278,8 @@ static float *to_pixels(Canvas *c, const DShape *s)
         pts_buf = malloc(pts_cap * sizeof *pts_buf);
     }
     for (int i = 0; i < s->n; i++) {
-        pts_buf[2 * i] = (float)((s->xy[2 * i] * 0.1 - c->viewx) * c->sx);
-        pts_buf[2 * i + 1] = (float)(s->xy[2 * i + 1] * 0.1 * c->sy);
+        pts_buf[2 * i] = (float)(s->xy[2 * i] * 0.1 * c->s - c->p0);
+        pts_buf[2 * i + 1] = (float)(s->xy[2 * i + 1] * 0.1 * c->s);
     }
     return pts_buf;
 }
@@ -249,7 +301,7 @@ static void fill(Canvas *c, const float *p, int n, const uint8_t rgba[4])
         int j = i + 1 < n ? i + 1 : 0;
         acc_seg(&A, p[2 * i] - ox, p[2 * i + 1] - oy, p[2 * j] - ox, p[2 * j + 1] - oy);
     }
-    acc_composite(c, &A, grey_of(rgba), rgba[3] / 255.0f);
+    acc_composite(c, &A, grey_of(c, rgba), alpha_of(c, rgba));
 }
 
 // Adds a small convex polygon (quad or triangle) with positive orientation.
@@ -302,11 +354,24 @@ static void stroke_path(Canvas *c, const float *p, int n, float width, const uin
         pny = ny;
         have_prev = 1;
     }
-    acc_composite(c, &A, grey_of(rgba), rgba[3] / 255.0f);
+    acc_composite(c, &A, grey_of(c, rgba), alpha_of(c, rgba));
+}
+
+int canvas_chunk_cols(const Canvas *c, const Chunk *ch, int *a, int *b)
+{
+    double x0 = ch->bx0 * c->s - c->p0 - 2, x1 = ch->bx1 * c->s - c->p0 + 3;
+    if (!(x1 > 0 && x0 < c->w))
+        return 0;
+    *a = x0 < 0 ? 0 : (int)x0;
+    *b = x1 > c->w ? c->w : (int)x1;
+    return *a < *b;
 }
 
 void canvas_draw_chunk(Canvas *c, const Chunk *ch)
 {
+    double u0 = (c->p0 + c->cx0) / c->s, u1 = (c->p0 + c->cx1) / c->s;
+    if (ch->bx1 < u0 - 10 || ch->bx0 > u1 + 10)
+        return;
     for (int k = 0; k < ch->nshape; k++) {
         const DShape *s = &ch->shapes[k];
         if (s->n < 2)
@@ -319,28 +384,29 @@ void canvas_draw_chunk(Canvas *c, const Chunk *ch)
             if (s->xy[2 * i] > maxx)
                 maxx = s->xy[2 * i];
         }
-        double vx0 = c->viewx * 10 - 100, vx1 = (c->viewx + c->w / c->sx) * 10 + 100;
+        double vx0 = (c->p0 + c->cx0) / c->s * 10 - 100, vx1 = (c->p0 + c->cx1) / c->s * 10 + 100;
         if (maxx < vx0 || minx > vx1)
             continue;
         float *p = to_pixels(c, s);
         if (s->fill[3] && s->n >= 3)
             fill(c, p, s->n, s->fill);
         if (s->stroke[3] && s->wid > 0)
-            stroke_path(c, p, s->n, s->wid * (float)c->sx, s->stroke);
+            stroke_path(c, p, s->n, s->wid * (float)c->s, s->stroke);
     }
 }
 
-int canvas_write_pgm(const Canvas *c, const char *path)
+int canvas_write_pgm(const Canvas *c, const char *path, int x0, int w)
 {
     FILE *f = fopen(path, "wb");
     if (!f)
         return -1;
-    fprintf(f, "P5\n%d %d\n255\n", c->w, c->h);
-    unsigned char *row = malloc(c->w);
+    fprintf(f, "P5\n%d %d\n255\n", w, c->h);
+    unsigned char *row = malloc(w);
     for (int y = 0; y < c->h; y++) {
-        for (int x = 0; x < c->w; x++)
-            row[x] = (unsigned char)((c->px[y * c->w + x] + 128) / 257);
-        fwrite(row, 1, c->w, f);
+        const uint16_t *src = c->px + (size_t)y * c->w + x0;
+        for (int x = 0; x < w; x++)
+            row[x] = (unsigned char)((src[x] + 128) / 257);
+        fwrite(row, 1, w, f);
     }
     free(row);
     return fclose(f) == 0 ? 0 : -1;

@@ -14,16 +14,13 @@ BASE=${BASE:-/mnt/onboard/.adds/ShanShui}
 FBDEPTH="$BASE/bin/fbdepth"
 FRONTLIGHT="$BASE/bin/frontlight"
 SHANSHUI="$BASE/bin/shanshui"
-GEN_DIR="/tmp/shanshui"     # the generator's frames (tmpfs), NNNNNN.pgm, and "want"
+GEN_DIR="/tmp/shanshui"     # the generator's frames (tmpfs): NNNNNN-WxH.pgm, live.pgm, want, view
 LOG="$BASE/log.txt"
 STOP="$BASE/stop"
 FIFO="/tmp/shanshui.fifo"
 PIDFILE="/tmp/shanshui.pid"
 CLEANUP_MARK="/tmp/shanshui.cleanup"
 DONE_MARK="/tmp/shanshui.done"
-# Generated frames are always landscape, 1024x758 (fb_setup scales them to fit in portrait).
-PNG_W=1024
-PNG_H=758
 
 export LD_LIBRARY_PATH="$BASE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
@@ -359,13 +356,17 @@ hide_bar() {
     NEXT_AT=$(($(date +%s) + INTERVAL))
 }
 
-# show_frame FILE FLASH(0|1). When the frames don't have the screen's orientation (after FLIP), they are scaled to fit,
-# centred on a cleared screen. With CLOCK_UPDATE=minute the info row stays on top of every frame.
+# show_frame FILE FLASH(0|1). A frame painted for another screen size (before a FLIP) is scaled to fit, centred on
+# a cleared screen. No frame yet: the drawing so far. With CLOCK_UPDATE=minute the info row stays on top.
 show_frame() {
-    if [ -z "$1" ]; then    # nothing painted yet
-        "$FBINK" $FBV -q -c -m -M -W GC16 "Painting the landscape..."
+    if [ -z "$1" ] || [ ! -f "$1" ]; then
+        show_live force
         return
     fi
+    case "$1" in
+        *-"${FB_W}x${FB_H}".pgm) FIT=0 ;;
+        *) FIT=1 ;;
+    esac
     img="file=$1"
     opts="$FBV -q -W GC16 -a"
     [ "$2" = 1 ] && opts="$opts -f"
@@ -388,6 +389,8 @@ flip() {
     exec 4<&-
     ROTATION=$to
     fb_setup
+    write_view
+    REDRAW=1        # until the generator has painted the current frame for this size
     BAR_SIZE=$BAR_SIZE_CFG
     bar_geometry
     start_watchers || { log "flip: cannot restart the input watchers"; exit 1; }
@@ -401,19 +404,21 @@ flip() {
 
 # ---- frames from the generator ----
 
-# bin/shanshui serve paints frame n (1, 2, ...) as $GEN_DIR/NNNNNN.pgm once n <= want + AHEAD, and keeps the last KEEP.
+# bin/shanshui serve paints frame n (1, 2, ...) as $GEN_DIR/NNNNNN-WxH.pgm once n <= want + AHEAD, at the size in
+# $GEN_DIR/view, and keeps the last KEEP. A complete redraw (the first frame, a new size after FLIP) can be watched:
+# $GEN_DIR/live.pgm is the drawing so far, live.seq counts its versions.
 start_generator() {
     rm -rf "$GEN_DIR"
     mkdir -p "$GEN_DIR" || return 1
     echo 0 > "$GEN_DIR/want"
     seed=${SEED:-$(date +%s)}
-    log "generator: seed $seed, step $STEP, keep $KEEP, ahead $AHEAD"
+    log "generator: seed $seed, step $STEP, keep $KEEP, ahead $AHEAD, margin $MARGIN%, ink $INK, alpha $INK_ALPHA"
     gen_out=/dev/null
     [ -n "$LOG_ON" ] && gen_out=$LOG
     gen_nice=
     command -v nice > /dev/null 2>&1 && gen_nice="nice -n $GEN_NICE"
     $gen_nice "$SHANSHUI" serve --seed "$seed" --step "$STEP" --dir "$GEN_DIR" --keep "$KEEP" --ahead "$AHEAD" \
-        --pid $$ >> "$gen_out" 2>&1 < /dev/null &
+        --margin "$MARGIN" --ink "$INK" --alpha "$INK_ALPHA" --pid $$ >> "$gen_out" 2>&1 < /dev/null &
     GEN_PID=$!
 }
 
@@ -427,8 +432,32 @@ stop_generator() {
     rm -rf "$GEN_DIR"
 }
 
-frame_path() {
-    printf '%s/%06d.pgm' "$GEN_DIR" "$1"
+# Tells the generator the screen's size (after fb_setup). It paints the current frame again if the size changed.
+write_view() {
+    echo "$FB_W $FB_H" > "$GEN_DIR/view.tmp" && mv -f "$GEN_DIR/view.tmp" "$GEN_DIR/view"
+}
+
+# frame_file N [any]: sets F to frame N painted for this screen; with "any", one of another size will do (older frames
+# after a FLIP). Returns 1 if there is none.
+frame_file() {
+    F=$(printf '%s/%06d-%sx%s.pgm' "$GEN_DIR" "$1" "$FB_W" "$FB_H")
+    [ -f "$F" ] && return 0
+    [ "$2" = any ] || return 1
+    for F in "$GEN_DIR"/$(printf %06d "$1")-*.pgm; do
+        [ -f "$F" ] && return 0
+    done
+    return 1
+}
+
+# show_live [force]: the generator's drawing so far, if it changed (always with force). Non-flashing, so the picture
+# grows on screen without a refresh.
+show_live() {
+    seq=
+    read -r seq < "$GEN_DIR/live.seq" 2> /dev/null
+    [ -n "$seq" ] || return 1
+    [ "$1" != force ] && [ "$seq" = "$LIVE_SEQ" ] && return 1
+    LIVE_SEQ=$seq
+    "$FBINK" $FBV -q -W GL16 -a -g "file=$GEN_DIR/live.pgm"
 }
 
 # show_step 1|-1: the next or previous frame, if the generator has it (it keeps the last KEEP). Returns 1 if not.
@@ -436,10 +465,9 @@ frame_path() {
 show_step() {
     n=$((IDX + $1))
     [ "$n" -ge 1 ] || return 1
-    f=$(frame_path "$n")
-    [ -f "$f" ] || return 1
+    if [ "$n" -gt "$TOP" ]; then frame_file "$n" || return 1; else frame_file "$n" any || return 1; fi
     IDX=$n
-    CUR=$f
+    CUR=$F
     if [ "$IDX" -gt "$TOP" ]; then
         TOP=$IDX
         echo "$TOP" > "$GEN_DIR/want.tmp" && mv -f "$GEN_DIR/want.tmp" "$GEN_DIR/want"
@@ -580,7 +608,7 @@ if { [ -z "$NICKEL_HOME" ] || [ -z "$PLATFORM" ]; } && pkill -0 nickel 2>/dev/nu
 fi
 
 COUNT=0
-FLIPS=0
+FLIPS=1         # no flashing refresh for the first frame: it builds up on screen without one
 IDX=0
 TOP=0
 WAITING=
@@ -599,15 +627,18 @@ fi
 fb_save
 start_watchdog
 log_procs "before stopping Nickel"
+LIVE_SEQ=
+REDRAW=
 start_generator || { log "cannot create $GEN_DIR, not starting"; exit 1; }    # paints while Nickel shuts down
 "$FBINK" -q -W DU -y 1 -m "Starting Shan Shui..."
 nickel_stop || { "$FBINK" -q -W DU -y 1 -m "Shan Shui: Nickel did not exit, not starting"; exit 1; }
 NICKEL_STOPPED=1
 fb_setup
+write_view
 bar_geometry
 start_watchers || exit 1
 
-show_frame "" 1     # "Painting the landscape..." until the first frame is there
+show_live force     # the drawing so far, if any; the main loop shows it growing until the first frame is done
 next_frame
 NEXT_AT=$(($(date +%s) + INTERVAL))
 BAT_NEXT=$(($(date +%s) + BATTERY_CHECK))
@@ -629,6 +660,17 @@ while :; do
             EXIT_MSG="Battery low (${BAT_PCT}%). Returning to Kobo..."
             break
         fi
+    fi
+    if [ "$STATE" = hidden ] && [ -n "$REDRAW" ]; then
+        if frame_file "$IDX"; then          # the current frame, painted for the new size
+            CUR=$F
+            REDRAW=
+            show_frame "$CUR" 1
+        else
+            show_live
+        fi
+    elif [ "$STATE" = hidden ] && [ -n "$WAITING" ] && [ "$IDX" -eq 0 ]; then
+        show_live                           # the first frame, growing
     fi
     if [ "$STATE" = bar ]; then
         [ "$NOW" -ge "$BAR_UNTIL" ] && hide_bar

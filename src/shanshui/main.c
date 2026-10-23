@@ -8,17 +8,17 @@
 #include <unistd.h>
 #include "js.h"
 #include "plan.h"
-#include "raster.h"
+#include "painter.h"
 #include "sys/kobo.h"
 
-#define SHANSHUI_VERSION "0.2"
+#define SHANSHUI_VERSION "0.3"
 
 int selftest(int argc, char **argv, const char *banner);
 
 static const char banner[] = "shanshui " SHANSHUI_VERSION ", built " __DATE__ " " __TIME__;
 
-// The view render.mjs uses: 700 landscape units high, as wide as the 1024x758 screen's aspect.
-enum { VH = 700, VW = 946 };
+// The view render.mjs uses: 700 landscape units high, as wide as the 1024x758 screen's aspect (for trace).
+enum { VW = 946 };
 
 static int usage(void)
 {
@@ -27,10 +27,12 @@ static int usage(void)
             "       shanshui trace [--seed S] [--frames N] [--step S] [--dump ID]\n"
             "                      print every chunk (tag, position, size, hash of its SVG) and every frame's\n"
             "                      chunk list, to compare with tools/reference.html; --dump prints chunk ID's SVG\n"
-            "       shanshui frame [--seed S] [--frames N] [--first I] [--step S] [--out DIR | --out file.pgm]\n"
-            "                      render frames as render.mjs does (1024x758 PGM), with timings\n"
-            "       shanshui serve [--seed S] [--step S] [--dir D] [--keep K] [--ahead A] [--pid P]\n"
-            "                      the generator behind run.sh: frames as D/NNNNNN.pgm, paced by D/want\n"
+            "       shanshui frame [--seed S] [--frames N] [--first I] [--step S] [--full] [LOOK] [--out DIR|file.pgm]\n"
+            "                      paint frames as serve does, with timings; --full: no incremental redraw\n"
+            "       shanshui serve [--seed S] [--step S] [--dir D] [--keep K] [--ahead A] [--pid P] [LOOK]\n"
+            "                      the generator behind run.sh: frames as D/NNNNNN-WxH.pgm, paced by D/want, D/view\n"
+            "       LOOK: --width W --height H (default 758 1014, portrait) --margin PCT (20) --ink GREY (0 = black\n"
+            "             ink, 100 = the browser's grey) --alpha F (1.5, opacity factor)\n"
             "       shanshui mathcheck [N]   hashes of N libm results, to compare with the browser's\n"
             "       shanshui version\n");
     return 2;
@@ -82,91 +84,138 @@ static int trace(int argc, char **argv)
     return 0;
 }
 
-static void draw_chunk(const Chunk *ch, void *ctx)
+// Picture options shared by frame and serve.
+typedef struct {
+    int width, height, margin, ink;
+    double alpha;
+} Look;
+
+static Look look_of(int argc, char **argv)
 {
-    canvas_draw_chunk(ctx, ch);
+    Look l;
+    l.width = atoi(opt(argc, argv, "--width", "758"));
+    l.height = atoi(opt(argc, argv, "--height", "1014"));
+    l.margin = atoi(opt(argc, argv, "--margin", "20"));
+    l.ink = atoi(opt(argc, argv, "--ink", "0"));
+    l.alpha = strtod(opt(argc, argv, "--alpha", "1.5"), NULL);
+    return l;
 }
 
-// shanshui frame: renders frames as render.mjs does, frame i at x = round(i * step).
+// shanshui frame: paints frames as serve does, frame i at x = round(i * step); --full redraws every frame completely.
 static int frame(int argc, char **argv)
 {
     const char *seed = opt(argc, argv, "--seed", "1");
     int frames = atoi(opt(argc, argv, "--frames", "1"));
     int first = atoi(opt(argc, argv, "--first", "0"));
-    double step = strtod(opt(argc, argv, "--step", "200"), NULL);
+    double step = strtod(opt(argc, argv, "--step", "25"), NULL);
     const char *out = opt(argc, argv, "--out", "frame.pgm");
+    int full = opt(argc, argv, "--full", NULL) != NULL;
+    Look l = look_of(argc, argv);
     size_t ol = strlen(out);
     int single = ol > 4 && strcmp(out + ol - 4, ".pgm") == 0;
 
     prng_seed(seed);
     mem_init();
-    Canvas cv;
-    canvas_init(&cv, 1024, 758);
+    Painter p;
+    painter_init(&p, l.width, l.height, l.margin, l.ink, l.alpha);
     for (int i = 0; i < first + frames; i++) {
         double x = floor(i * step + 0.5);
         double t0 = kobo_now();
-        chunkloader(x, x + VW + 700, NULL);
+        painter_frame(&p, x, 0, full);
         double t1 = kobo_now();
-        if (i < first) {
-            mem_prune(x - 3000);
-            continue;
+        if (i >= first) {
+            char path[512];
+            if (single)
+                snprintf(path, sizeof path, "%s", out);
+            else
+                snprintf(path, sizeof path, "%s/%04d.pgm", out, i + 1);
+            if (painter_write(&p, path) != 0) {
+                fprintf(stderr, "shanshui: cannot write %s\n", path);
+                return 1;
+            }
+            printf("frame %d x %.0f: %.2f s, %d chunks -> %s\n", i, x, t1 - t0, MEM.n, path);
+            fflush(stdout);
         }
-        canvas_begin(&cv, x, VW, VH);
-        chunkrender(x - 1600, x + VW + 600, draw_chunk, &cv);
-        double t2 = kobo_now();
-        char path[512];
-        if (single)
-            snprintf(path, sizeof path, "%s", out);
-        else
-            snprintf(path, sizeof path, "%s/%04d.pgm", out, i + 1);
-        if (canvas_write_pgm(&cv, path) != 0) {
-            fprintf(stderr, "shanshui: cannot write %s\n", path);
-            return 1;
-        }
-        printf("frame %d x %.0f: generate %.2f s, draw %.2f s, %d chunks -> %s\n", i, x, t1 - t0, t2 - t1, MEM.n, path);
-        fflush(stdout);
         mem_prune(x - 3000);
     }
     return 0;
 }
 
-// The frame number run.sh last asked for (DIR/want), or -1 if it can't be read.
-static long read_want(const char *dir)
+// A whole number from DIR/name, or def if it can't be read. Two numbers for "view".
+static int read_nums(const char *dir, const char *name, long *a, long *b)
 {
     char path[512];
-    snprintf(path, sizeof path, "%s/want", dir);
+    snprintf(path, sizeof path, "%s/%s", dir, name);
     FILE *f = fopen(path, "r");
     if (!f)
-        return -1;
-    long n = -1;
-    if (fscanf(f, "%ld", &n) != 1)
-        n = -1;
+        return 0;
+    int n = b ? fscanf(f, "%ld %ld", a, b) : fscanf(f, "%ld", a);
     fclose(f);
     return n;
 }
 
-// shanshui serve: the generator behind run.sh. Frame n (1, 2, ...) is the view at x = round((n - 1) * step); it is
-// written as DIR/NNNNNN.pgm (via a temporary file and rename, so the viewer never sees half a frame) as soon as
-// n <= want + ahead, where run.sh keeps the number of the newest frame it has shown in DIR/want. Frames older than
-// keep + ahead are deleted. Exits when the viewer (--pid) is gone or DIR/stop appears.
+// Writes text to DIR/name through a temporary file and rename, so readers never see half of it.
+static void put_file(const char *dir, const char *name, const char *text)
+{
+    char tmp[512], path[512];
+    snprintf(tmp, sizeof tmp, "%s/.%s.tmp", dir, name);
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    FILE *f = fopen(tmp, "w");
+    if (!f)
+        return;
+    fputs(text, f);
+    fclose(f);
+    rename(tmp, path);
+}
+
+typedef struct {
+    const char *dir;
+    long seq;
+} LiveCtx;
+
+// While a full frame is drawn: DIR/live.pgm is the view so far, DIR/live.seq counts the versions.
+static void live_snapshot(Painter *p, void *ctx)
+{
+    LiveCtx *l = ctx;
+    char tmp[512], path[512], seq[32];
+    snprintf(tmp, sizeof tmp, "%s/.live.tmp", l->dir);
+    snprintf(path, sizeof path, "%s/live.pgm", l->dir);
+    if (painter_write(p, tmp) == 0 && rename(tmp, path) == 0) {
+        snprintf(seq, sizeof seq, "%ld\n", ++l->seq);
+        put_file(l->dir, "live.seq", seq);
+    }
+}
+
+// shanshui serve: the generator behind run.sh.
+//   Frame n (1, 2, ...) is the view at x = round((n - 1) * step), written as DIR/NNNNNN-WxH.pgm (through a temporary
+//   file and rename) as soon as n <= want + ahead. run.sh keeps the newest frame it has shown in DIR/want and the
+//   screen's size in DIR/view ("W H"). When the size changes (FLIP), the current frame is painted again at the new
+//   size. A full redraw (the first frame, a new size) is shown as it happens through DIR/live.pgm and DIR/live.seq.
+//   Frames older than keep + ahead are deleted. Exits when the viewer (--pid) is gone or DIR/stop appears.
 static int serve(int argc, char **argv)
 {
     const char *seed = opt(argc, argv, "--seed", "1");
-    double step = strtod(opt(argc, argv, "--step", "200"), NULL);
+    double step = strtod(opt(argc, argv, "--step", "25"), NULL);
     const char *dir = opt(argc, argv, "--dir", "/tmp/shanshui");
     long keep = atol(opt(argc, argv, "--keep", "10"));
     long ahead = atol(opt(argc, argv, "--ahead", "1"));
     int pid = atoi(opt(argc, argv, "--pid", "0"));
+    Look l = look_of(argc, argv);
 
-    printf("%s: serve seed %s step %g dir %s keep %ld ahead %ld\n", banner, seed, step, dir, keep, ahead);
+    printf("%s: serve seed %s step %g dir %s keep %ld ahead %ld margin %d%% ink %d alpha %g\n", banner, seed, step,
+           dir, keep, ahead, l.margin, l.ink, l.alpha);
     fflush(stdout);
     prng_seed(seed);
     mem_init();
-    Canvas cv;
-    canvas_init(&cv, 1024, 758);
+    Painter p;
+    memset(&p, 0, sizeof p);
+    LiveCtx lc = { dir, 0 };
+    long sizes[4][2] = { { 0 } };     // the sizes frames were written in, to delete old ones of any size
     char path[512], tmp[512], stop[512];
     snprintf(stop, sizeof stop, "%s/stop", dir);
-    for (long n = 1;; n++) {
+    long n = 1;
+    for (;;) {
+        long want = 0, vw = l.width, vh = l.height;
         for (;;) {
             if (pid > 0 && kill(pid, 0) != 0) {
                 printf("viewer %d gone, exiting\n", pid);
@@ -178,32 +227,57 @@ static int serve(int argc, char **argv)
                 printf("stop file, exiting\n");
                 return 0;
             }
-            long want = read_want(dir);
+            if (read_nums(dir, "want", &want, NULL) != 1)
+                want = 0;
+            if (read_nums(dir, "view", &vw, &vh) != 2) {
+                vw = l.width;
+                vh = l.height;
+            }
+            if (vw != p.vw || vh != p.vh)
+                break;      // first frame, or a new size: paint now
             if (n <= (want < 1 ? 1 : want) + ahead)
                 break;
-            kobo_sleep_ms(500);
+            kobo_sleep_ms(300);
+        }
+        int full = 0;
+        if (vw != p.vw || vh != p.vh) {
+            if (p.vw)
+                printf("view %ldx%ld (was %dx%d): painting frame %ld again\n", vw, vh, p.vw, p.vh, want < 1 ? 1 : want);
+            painter_free(&p);
+            painter_init(&p, (int)vw, (int)vh, l.margin, l.ink, l.alpha);
+            p.live_cb = live_snapshot;
+            p.live_ctx = &lc;
+            n = want < 1 ? 1 : want;
+            full = 1;
+            int k;
+            for (k = 0; k < 4 && sizes[k][0] && !(sizes[k][0] == vw && sizes[k][1] == vh); k++)
+                ;
+            if (k < 4 && !sizes[k][0]) {
+                sizes[k][0] = vw;
+                sizes[k][1] = vh;
+            }
         }
         double x = floor((n - 1) * step + 0.5);
         double t0 = kobo_now();
-        chunkloader(x, x + VW + 700, NULL);
+        painter_frame(&p, x, full, full);
         double t1 = kobo_now();
-        canvas_begin(&cv, x, VW, VH);
-        chunkrender(x - 1600, x + VW + 600, draw_chunk, &cv);
-        double t2 = kobo_now();
         snprintf(tmp, sizeof tmp, "%s/.frame.tmp", dir);
-        snprintf(path, sizeof path, "%s/%06ld.pgm", dir, n);
-        if (canvas_write_pgm(&cv, tmp) != 0 || rename(tmp, path) != 0) {
+        snprintf(path, sizeof path, "%s/%06ld-%dx%d.pgm", dir, n, p.vw, p.vh);
+        if (painter_write(&p, tmp) != 0 || rename(tmp, path) != 0) {
             printf("cannot write %s, exiting\n", path);
             return 1;
         }
         if (n > keep + ahead) {
-            snprintf(tmp, sizeof tmp, "%s/%06ld.pgm", dir, n - keep - ahead);
-            unlink(tmp);
+            for (int k = 0; k < 4 && sizes[k][0]; k++) {
+                snprintf(tmp, sizeof tmp, "%s/%06ld-%ldx%ld.pgm", dir, n - keep - ahead, sizes[k][0], sizes[k][1]);
+                unlink(tmp);
+            }
         }
         mem_prune(x - 3000);
-        printf("frame %ld x %.0f: generate %.1f s, draw %.1f s, %d chunks, %u KB in chunks\n", n, x, t1 - t0, t2 - t1,
+        printf("frame %ld x %.0f %dx%d: %.1f s%s, %d chunks, %u KB\n", n, x, p.vw, p.vh, t1 - t0, full ? " (full)" : "",
                MEM.n, (unsigned)(chunk_bytes() / 1024));
         fflush(stdout);
+        n++;
     }
 }
 

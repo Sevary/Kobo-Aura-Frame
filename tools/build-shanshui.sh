@@ -27,7 +27,7 @@ mkdir -p "$(dirname "$OUT")"
 "$CC" "${CFLAGS[@]}" "${LDFLAGS[@]}" -o "$OUT" \
     "$SRC/sys/start.S" "$SRC/sys/syscalls.c" \
     "$SRC/main.c" "$SRC/selftest.c" "$SRC/prng.c" "$SRC/js.c" "$SRC/noise.c" "$SRC/shapes.c" \
-    "$SRC/tree.c" "$SRC/mount.c" "$SRC/arch.c" "$SRC/plan.c" "$SRC/raster.c" \
+    "$SRC/tree.c" "$SRC/mount.c" "$SRC/arch.c" "$SRC/plan.c" "$SRC/raster.c" "$SRC/painter.c" \
     -lm -lc -lgcc
 [ -n "$KEEP_SYMBOLS" ] || "$BIN/arm-none-eabi-strip" "$OUT"    # KEEP_SYMBOLS=1 for profiling
 echo "wrote $OUT ($(wc -c < "$OUT") bytes)"

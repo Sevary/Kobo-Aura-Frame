@@ -234,6 +234,7 @@ static Chunk *finish(const char *tag, double x, double y, const Canv *c)
     uint32_t h = 2166136261u;
     uint32_t bytes = 0;
     int k = 0;
+    double bx0 = 1e300, bx1 = -1e300;
     for (int i = 0; i < c->n; i++) {
         const Shape *s = c->v[i];
         if (js_trace && s->svg) {
@@ -250,7 +251,17 @@ static Chunk *finish(const char *tag, double x, double y, const Canv *c)
         parse_css(s->fil, d->fill);
         parse_css(s->str, d->stroke);
         d->wid = (float)s->wid;
+        double w = d->stroke[3] && d->wid > 0 ? d->wid / 2 : 0;
+        for (int j = 0; j < s->n; j++) {
+            double x = s->xy[2 * j] * 0.1;
+            if (x - w < bx0)
+                bx0 = x - w;
+            if (x + w > bx1)
+                bx1 = x + w;
+        }
     }
+    ch->bx0 = bx0;
+    ch->bx1 = bx1;
     ch->size = size;
     ch->hash = h;
     ch->bytes = bytes;
@@ -305,12 +316,12 @@ static char *chunk_svg(const Canv *c)
 static void emit(const char *tag, double x, double y, Canv *c, void (*on_chunk)(const Chunk *, const char *))
 {
     Chunk *ch = finish(tag, x, y, c);
-    if (on_chunk) {
+    add(ch);
+    if (on_chunk) {     // after add(): the callback may draw MEM with the new chunk in it
         char *svg = chunk_svg(c);
         on_chunk(ch, svg);
         free(svg);
     }
-    add(ch);
     arena_reset();
 }
 
