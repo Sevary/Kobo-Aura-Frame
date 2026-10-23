@@ -1,6 +1,7 @@
 #!/bin/sh
 # Input watcher for the Shan Shui viewer.
-#   input.sh touch <device> <outfile>   writes "T fbx fby rawx rawy" for every tap (framebuffer pixels), when the finger
+#   input.sh touch <device> <outfile>   writes "D fbx fby rawx rawy" when a finger touches (TAP_ON=lift), and
+#                                       "T fbx fby rawx rawy" for every tap (framebuffer pixels), when the finger
 #                                       is lifted (TAP_ON=lift) or when it first touches (TAP_ON=down, split by TAP_GAP_MS)
 #   input.sh keys  <device> <outfile>   writes "P" when the power button is pressed, "L" when the light button is released
 # Without od it can't decode events, so it writes "T -1 -1 -1 -1" / "P" for any activity, at most once per second.
@@ -72,6 +73,10 @@ decode_touch_lift() {
                     cx=
                     cy=
                 elif [ -n "$cx" ] && [ -n "$cy" ]; then
+                    if [ -z "$down" ]; then     # the finger has just touched: run.sh tells taps from holds
+                        map_touch "$cx" "$cy"
+                        echo "D $FX $FY $cx $cy" >&5
+                    fi
                     down=1
                 fi
                 ;;

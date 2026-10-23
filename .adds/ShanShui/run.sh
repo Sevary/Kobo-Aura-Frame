@@ -14,7 +14,7 @@ BASE=${BASE:-/mnt/onboard/.adds/ShanShui}
 FBDEPTH="$BASE/bin/fbdepth"
 FRONTLIGHT="$BASE/bin/frontlight"
 SHANSHUI="$BASE/bin/shanshui"
-GEN_DIR="/tmp/shanshui"     # the generator's frames (tmpfs): NNNNNN-WxH.pgm, live.pgm, want, view
+GEN_DIR="/tmp/shanshui"     # the generator's files (tmpfs): XXXXXXX-WxH.pgm frames, live.pgm, frames (the list), view
 LOG="$BASE/log.txt"
 STOP="$BASE/stop"
 FIFO="/tmp/shanshui.fifo"
@@ -283,15 +283,15 @@ fb_setup() {
 # The bar has two rows:
 #   info row (font INFO_SIZE): " 14:05            85% " - the time on the left, the battery on the right.
 #   controls row (font BAR_SIZE), BAR_COLS cells: "- " (cells 0-1), the light level " 47"/"100"/"OFF" (2-4), " +" (5-6),
-#   FLIP (7 up to X; just "F" when there are only 2 cells, portrait), " X" (last 2 cells).
-#   Portrait (11 cells): "-  47 + F X"; landscape (16 cells): "-  47 +  FLIP  X".
+#   then the cells up to X shared by N (a new landscape) and F (FLIP), " X" (last 2 cells).
+#   Portrait (13 cells): "- 47 + N F X".
 bar_geometry() {
     INFO_H=$((glyphHeight * INFO_SIZE))
     INFO_COLS=$((FB_W / (glyphWidth * INFO_SIZE)))
     CELL_W=$((glyphWidth * BAR_SIZE))
     CELL_H=$((glyphHeight * BAR_SIZE))
     BAR_COLS=$((FB_W / CELL_W))
-    if [ "$BAR_COLS" -lt 11 ] && [ "$BAR_SIZE" -gt 1 ]; then
+    if [ "$BAR_COLS" -lt 13 ] && [ "$BAR_SIZE" -gt 1 ]; then
         BAR_SIZE=$((BAR_SIZE - 1))
         bar_geometry
         return
@@ -301,6 +301,8 @@ bar_geometry() {
     MINUS_X1=$((VIEW_X + 2 * CELL_W))
     LEVEL_X1=$((VIEW_X + 5 * CELL_W))
     PLUS_X1=$((VIEW_X + 7 * CELL_W))
+    NEW_N=$(((BAR_COLS - 9) / 2))
+    NEW_X1=$((PLUS_X1 + NEW_N * CELL_W))
     HIT_X0=$((VIEW_X + (BAR_COLS - 2) * CELL_W))
     HIT_Y1=$((${viewVertOrigin:-0} + INFO_H + 2 * CELL_H))
     # Outside the bar: left quarter = previous frame, right quarter = next frame, the middle half = bar.
@@ -336,12 +338,15 @@ bar_text() {
     elif [ "${FL_LEVEL:-0}" -eq 0 ]; then lvl="OFF"
     else lvl=$(printf "%3d" $((FL_LEVEL * 100 / FL_MAX)))
     fi
-    n=$((BAR_COLS - 9))     # cells for FLIP
+    n=$((BAR_COLS - 9 - NEW_N))     # cells for FLIP
+    if [ "$NEW_N" -ge 4 ]; then label=NEW; else label=N; fi
+    lpad=$(((NEW_N - ${#label} + 1) / 2))
+    new_txt=$(printf "%${lpad}s%s%$((NEW_N - ${#label} - lpad))s" "" "$label" "")
     if [ "$n" -ge 5 ]; then label=FLIP; else label=F; fi
     lpad=$(((n - ${#label} + 1) / 2))
     flip_txt=$(printf "%${lpad}s%s%$((n - ${#label} - lpad))s" "" "$label" "")
     # "--": the text starts with "-", which fbink would otherwise take for options (and draw nothing).
-    "$FBINK" $FBV -q -W DU -y 0 -Y "$INFO_H" -x 0 -S "$BAR_SIZE" -C WHITE -B BLACK -- "- ${lvl} +${flip_txt} X"
+    "$FBINK" $FBV -q -W DU -y 0 -Y "$INFO_H" -x 0 -S "$BAR_SIZE" -C WHITE -B BLACK -- "- ${lvl} +${new_txt}${flip_txt} X"
 }
 
 # After a bar cell was used: show the new level and keep the bar while it's being used.
@@ -390,13 +395,16 @@ flip() {
     exec 4<&-
     ROTATION=$to
     fb_setup
-    # The history starts again with the frame on screen: frames after it were painted for the old size too.
-    TOP=$IDX
-    echo "$TOP" > "$GEN_DIR/want.tmp" && mv -f "$GEN_DIR/want.tmp" "$GEN_DIR/want"
+    # The history starts again with the frame on screen: the others were painted for the old size.
+    if [ "$X" -ge 0 ]; then
+        HIST=$X
+        TOP=$X
+    fi
     rm -f "$GEN_DIR/live.seq"
     LIVE_SEQ=
-    write_view
     REDRAW=1        # until the generator has painted the current frame for this size
+    write_list
+    write_view
     BAR_SIZE=$BAR_SIZE_CFG
     bar_geometry
     start_watchers || { log "flip: cannot restart the input watchers"; exit 1; }
@@ -407,21 +415,23 @@ flip() {
 
 # ---- frames from the generator ----
 
-# bin/shanshui serve paints frame n (1, 2, ...) as $GEN_DIR/NNNNNN-WxH.pgm once n <= want + AHEAD, at the size in
-# $GEN_DIR/view, and keeps the last KEEP. A complete redraw (the first frame, a new size after FLIP) can be watched:
-# $GEN_DIR/live.pgm is the drawing so far, live.seq counts its versions.
+# bin/shanshui serve paints the positions listed in $GEN_DIR/frames (see write_list) as $GEN_DIR/XXXXXXX-WxH.pgm, at
+# the size in $GEN_DIR/view, and deletes the ones no longer listed. A complete redraw (the first frame, a new size after
+# FLIP) can be watched: $GEN_DIR/live.pgm is the drawing so far, live.seq counts its versions.
+# start_generator [SEED]: SEED, else the configured one, else the time.
 start_generator() {
     rm -rf "$GEN_DIR"
     mkdir -p "$GEN_DIR" || return 1
-    echo 0 > "$GEN_DIR/want"
-    seed=${SEED:-$(date +%s)}
-    log "generator: seed $seed, step $STEP, keep $KEEP, ahead $AHEAD, margin $MARGIN%, ink $INK, alpha $INK_ALPHA"
+    seed=${1:-${SEED:-$(date +%s)}}
+    GEN_SEED=$seed
+    write_list
+    log "generator: seed $seed, step $STEP, hold step $HOLD_STEP, keep $KEEP, ahead $AHEAD, margin $MARGIN%, ink $INK, alpha $INK_ALPHA"
     gen_out=/dev/null
     [ -n "$LOG_ON" ] && gen_out=$LOG
     gen_nice=
     command -v nice > /dev/null 2>&1 && gen_nice="nice -n $GEN_NICE"
-    $gen_nice "$SHANSHUI" serve --seed "$seed" --step "$STEP" --dir "$GEN_DIR" --keep "$KEEP" --ahead "$AHEAD" \
-        --margin "$MARGIN" --ink "$INK" --alpha "$INK_ALPHA" --pid $$ >> "$gen_out" 2>&1 < /dev/null &
+    $gen_nice "$SHANSHUI" serve --seed "$seed" --dir "$GEN_DIR" --margin "$MARGIN" --ink "$INK" --alpha "$INK_ALPHA" \
+        --pid $$ >> "$gen_out" 2>&1 < /dev/null &
     GEN_PID=$!
 }
 
@@ -440,9 +450,9 @@ write_view() {
     echo "$FB_W $FB_H" > "$GEN_DIR/view.tmp" && mv -f "$GEN_DIR/view.tmp" "$GEN_DIR/view"
 }
 
-# frame_file N: sets F to frame N painted for this screen's size. Returns 1 if there is none.
+# frame_file POS: sets F to the frame at landscape x POS painted for this screen's size. Returns 1 if there is none.
 frame_file() {
-    F=$(printf '%s/%06d-%sx%s.pgm' "$GEN_DIR" "$1" "$FB_W" "$FB_H")
+    F=$(printf '%s/%07d-%sx%s.pgm' "$GEN_DIR" "$1" "$FB_W" "$FB_H")
     [ -f "$F" ]
 }
 
@@ -457,46 +467,155 @@ show_live() {
     "$FBINK" $FBV -q -W GL16 -a -g "file=$GEN_DIR/live.pgm"
 }
 
-# show_step 1|-1: the next or previous frame, if the generator has it (it keeps the last KEEP). Returns 1 if not.
-# Every FLASH_EVERY-th frame shown, by timer or by tap, gets a flashing refresh against ghosting.
-show_step() {
-    n=$((IDX + $1))
-    [ "$n" -ge 1 ] || return 1
-    frame_file "$n" || return 1
-    IDX=$n
-    CUR=$F
-    REDRAW=
-    if [ "$IDX" -gt "$TOP" ]; then
-        TOP=$IDX
-        echo "$TOP" > "$GEN_DIR/want.tmp" && mv -f "$GEN_DIR/want.tmp" "$GEN_DIR/want"
-    fi
-    if [ $((FLIPS % FLASH_EVERY)) -eq 0 ]; then show_frame "$CUR" 1; else show_frame "$CUR" 0; fi
-    FLIPS=$((FLIPS + 1))
+# ---- positions ----
+# X is the landscape x (whole units) of the frame on screen, -1 before the first. HIST holds the positions shown,
+# oldest first, at most KEEP; TOP is the newest. Going forward from TOP paints new positions; going back only reaches
+# what HIST keeps.
+
+# Tells the generator which positions to have ready, the most urgent first: the frame on screen after a FLIP, the next
+# hold step while a finger rests on the right, the next AHEAD timer steps, then HIST for going back.
+write_list() {
+    l=
+    [ -n "$REDRAW" ] && [ "$X" -ge 0 ] && l=$X
+    [ "$HOLD_DIR" = 1 ] && [ "$TOP" -ge 0 ] && l="$l $((TOP + HOLD_STEP))"
+    if [ "$TOP" -lt 0 ]; then base=$((0 - STEP)); else base=$TOP; fi
+    k=1
+    while [ "$k" -le "$AHEAD" ]; do
+        l="$l $((base + k * STEP))"
+        k=$((k + 1))
+    done
+    echo "$l $HIST" > "$GEN_DIR/frames.tmp" && mv -f "$GEN_DIR/frames.tmp" "$GEN_DIR/frames"
 }
 
-# The timer's next frame. If the generator isn't done with it, the main loop tries again every second.
-# Only these count towards MAX_FRAMES; frames chosen by tap don't shorten the run.
+# show_x POS FLASH(0|1): shows the frame at POS if it is painted (returns 1 if not). Beyond TOP it becomes the newest.
+show_x() {
+    flash=$2
+    frame_file "$1" || return 1
+    X=$1
+    CUR=$F
+    REDRAW=
+    if [ "$X" -gt "$TOP" ]; then
+        TOP=$X
+        set -- $HIST $X
+        while [ $# -gt "$KEEP" ]; do shift; done
+        HIST="$*"
+        write_list
+    fi
+    show_frame "$CUR" "$flash"
+    return 0        # not show_frame's status: its last test fails unless CLOCK_UPDATE=minute
+}
+
+# The kept position before / after X, in P.
+hist_prev() {
+    P=
+    for h in $HIST; do [ "$h" -lt "$X" ] && P=$h; done
+    [ -n "$P" ]
+}
+
+hist_next() {
+    P=
+    for h in $HIST; do
+        if [ "$h" -gt "$X" ]; then P=$h; break; fi
+    done
+    [ -n "$P" ]
+}
+
+# step_forward DIST FLASH: through HIST if we went back, else a new position DIST beyond TOP (TARGET). Returns 1 if
+# that one isn't painted yet.
+step_forward() {
+    if hist_next; then TARGET=$P
+    elif [ "$TOP" -lt 0 ]; then TARGET=0
+    else TARGET=$((TOP + $1))
+    fi
+    show_x "$TARGET" "$2"
+}
+
+# Every FLASH_EVERY-th frame shown by timer or tap gets a flashing refresh against ghosting (holds never do).
+flash_due() {
+    FL=0
+    [ $((FLIPS % FLASH_EVERY)) -eq 0 ] && FL=1
+}
+
+# The timer's next frame, STEP on. If the generator isn't done with it, the main loop tries again every second.
+# Only these count towards MAX_FRAMES; frames chosen by tap or hold don't shorten the run.
 next_frame() {
-    if show_step 1; then
-        [ -n "$WAITING" ] && log "frame $IDX ready after waiting"
+    flash_due
+    if step_forward "$STEP" "$FL"; then
+        FLIPS=$((FLIPS + 1))
+        [ -n "$WAITING" ] && log "frame at x=$X ready after waiting"
         WAITING=
         COUNT=$((COUNT + 1))
         return 0
     fi
-    [ -z "$WAITING" ] && log "frame $((IDX + 1)) not ready yet, waiting for the generator"
+    [ -z "$WAITING" ] && log "frame at x=$TARGET not ready yet, waiting for the generator"
     WAITING=1
     return 1
 }
 
-# A tap on the left or right quarter: one frame back or forward, then the timer starts again from now.
+# A tap on the left or right quarter: one kept frame back, or STEP forward; then the timer starts again from now.
 tap_step() {
-    if show_step "$1"; then
-        log "tap: frame $IDX (newest $TOP)"
+    if [ "$1" -lt 0 ]; then
+        if hist_prev && show_x "$P" 0; then
+            log "tap: back to x=$X"
+        else
+            log "tap: nothing kept before x=$X"
+            show_frame "$CUR" 0
+        fi
     else
-        log "tap: frame $((IDX + $1)) not available"
-        show_frame "$CUR" 0
+        flash_due
+        if step_forward "$STEP" "$FL"; then
+            FLIPS=$((FLIPS + 1))
+            log "tap: x=$X"
+        else
+            log "tap: x=$TARGET not painted yet"
+            show_frame "$CUR" 0
+        fi
     fi
     STATE=hidden
+    NEXT_AT=$(($(date +%s) + INTERVAL))
+}
+
+# A finger resting on the left or right quarter: from 1 s on, HOLD_STEP per second (right) or one kept frame per second
+# (left), never with a flashing refresh. Lifting it ends the hold; a short touch is an ordinary tap.
+hold_start() {
+    HOLD_DIR=$1
+    HOLD_AT=$(($(date +%s) + 1))
+    HOLD_DONE=
+    [ "$1" = 1 ] && write_list      # have the first hold step painted already
+}
+
+hold_tick() {
+    if [ "$HOLD_DIR" = 1 ]; then
+        step_forward "$HOLD_STEP" 0 && HOLD_DONE=1     # not painted yet: the next tick tries again
+    else
+        hist_prev && show_x "$P" 0 && HOLD_DONE=1
+    fi
+}
+
+hold_end() {
+    HOLD_DIR=
+    write_list
+}
+
+# The N cell: a new landscape from a new seed, drawn as at the start; the frames kept for going back are dropped.
+new_seed() {
+    stop_generator
+    seed=$(date +%s)
+    [ "$seed" = "$GEN_SEED" ] && seed=$((seed + 1))
+    X=-1
+    TOP=-1
+    HIST=
+    CUR=
+    WAITING=
+    REDRAW=
+    LIVE_SEQ=
+    HOLD_DIR=
+    FLIPS=1
+    "$FBINK" $FBV -q -c -W GC16
+    start_generator "$seed" || { log "new landscape: cannot create $GEN_DIR"; exit 1; }
+    write_view
+    STATE=hidden
+    next_frame
     NEXT_AT=$(($(date +%s) + INTERVAL))
 }
 
@@ -607,8 +726,10 @@ fi
 
 COUNT=0
 FLIPS=1         # no flashing refresh for the first frame: it builds up on screen without one
-IDX=0
-TOP=0
+X=-1
+TOP=-1
+HIST=
+HOLD_DIR=
 WAITING=
 GEN_PID=
 CUR=
@@ -660,15 +781,20 @@ while :; do
         fi
     fi
     if [ "$STATE" = hidden ] && [ -n "$REDRAW" ]; then
-        if frame_file "$IDX"; then          # the current frame, painted for the new size
+        if frame_file "$X"; then            # the current frame, painted for the new size
             CUR=$F
             REDRAW=
             show_frame "$CUR" 0
         else
             show_live
         fi
-    elif [ "$STATE" = hidden ] && [ -n "$WAITING" ] && [ "$IDX" -eq 0 ]; then
+    elif [ "$STATE" = hidden ] && [ -n "$WAITING" ] && [ "$X" -lt 0 ]; then
         show_live                           # the first frame, growing
+    fi
+    if [ -n "$HOLD_DIR" ] && [ "$NOW" -ge "$HOLD_AT" ]; then
+        hold_tick
+        HOLD_AT=$((NOW + 1))
+        NEXT_AT=$((NOW + INTERVAL))
     fi
     if [ "$STATE" = bar ]; then
         [ "$NOW" -ge "$BAR_UNTIL" ] && hide_bar
@@ -686,7 +812,24 @@ while :; do
             toggle_frontlight
             [ "$STATE" = bar ] && bar_used
             ;;
+        D)
+            # A finger down on the left or right quarter may become a hold (see hold_start).
+            if [ "$STATE" = hidden ] && [ "$fx" -ge 0 ] && [ "$X" -ge 0 ]; then
+                if [ "$fx" -lt "$NAV_X0" ]; then hold_start -1
+                elif [ "$fx" -ge "$NAV_X1" ]; then hold_start 1
+                fi
+            fi
+            ;;
         T)
+            if [ -n "$HOLD_DIR" ]; then
+                held=$HOLD_DONE
+                hold_end
+                if [ -n "$held" ]; then     # the lift after a hold, not a tap
+                    log "hold: to x=$X"
+                    NEXT_AT=$(($(date +%s) + INTERVAL))
+                    continue
+                fi
+            fi
             if [ "$STATE" = bar ] && [ "$TAP_ON" = down ] && [ "$(date +%s)" -le "$BAR_SHOWN" ]; then
                 :   # TAP_ON=down only: the same finger still resting on the screen, not a new tap
             elif [ "$STATE" = hidden ] || [ "$fy" -gt "$HIT_Y1" ]; then
@@ -722,6 +865,9 @@ while :; do
                 log "bar: +"
                 step_frontlight 1
                 bar_used
+            elif [ "$fx" -lt "$NEW_X1" ]; then
+                log "bar: new landscape"
+                new_seed
             else
                 log "bar: flip"
                 flip

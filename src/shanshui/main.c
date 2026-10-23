@@ -11,7 +11,7 @@
 #include "painter.h"
 #include "sys/kobo.h"
 
-#define SHANSHUI_VERSION "0.3"
+#define SHANSHUI_VERSION "0.4"
 
 int selftest(int argc, char **argv, const char *banner);
 
@@ -29,8 +29,9 @@ static int usage(void)
             "                      chunk list, to compare with tools/reference.html; --dump prints chunk ID's SVG\n"
             "       shanshui frame [--seed S] [--frames N] [--first I] [--step S] [--full] [--live] [LOOK] [--out DIR|file.pgm]\n"
             "                      paint frames as serve does, with timings; --full: no incremental redraw\n"
-            "       shanshui serve [--seed S] [--step S] [--dir D] [--keep K] [--ahead A] [--pid P] [LOOK]\n"
-            "                      the generator behind run.sh: frames as D/NNNNNN-WxH.pgm, paced by D/want, D/view\n"
+            "       shanshui serve [--seed S] [--dir D] [--pid P] [LOOK]\n"
+            "                      the generator behind run.sh: paints the positions listed in D/frames as\n"
+            "                      D/XXXXXXX-WxH.pgm, at the size in D/view\n"
             "       LOOK: --width W --height H (default 758 1014, portrait) --margin PCT (20) --ink GREY (0 = black\n"
             "             ink, 100 = the browser's grey) --alpha F (1.5, opacity factor)\n"
             "       shanshui mathcheck [N]   hashes of N libm results, to compare with the browser's\n"
@@ -188,96 +189,130 @@ static void live_snapshot(Painter *p, void *ctx)
 }
 
 // shanshui serve: the generator behind run.sh.
-//   Frame n (1, 2, ...) is the view at x = round((n - 1) * step), written as DIR/NNNNNN-WxH.pgm (through a temporary
-//   file and rename) as soon as n <= want + ahead. run.sh keeps the newest frame it has shown in DIR/want and the
-//   screen's size in DIR/view ("W H"). When the size changes (FLIP), the frames of the old size are deleted and the
-//   history starts again with frame want, painted at the new size. A full redraw (the first frame, a new size) is shown as it happens through DIR/live.pgm and DIR/live.seq.
-//   Frames older than keep + ahead are deleted. Exits when the viewer (--pid) is gone or DIR/stop appears.
+//   run.sh keeps the positions it wants on hand in DIR/frames: landscape x values (whole units), most urgent first
+//   (the next frames, then the ones kept for going back). The generator paints each missing one as
+//   DIR/XXXXXXX-WxH.pgm (through a temporary file and rename), at the screen size in DIR/view ("W H"), and deletes its
+//   frames that are no longer listed. A new size (FLIP) throws all frames away. A full redraw (the first frame, a new
+//   size) is shown as it happens through DIR/live.pgm and DIR/live.seq. Exits when the viewer (--pid) is gone or
+//   DIR/stop appears.
+enum { MAX_LIST = 64 };
+
+// Reads up to MAX_LIST whole numbers from DIR/frames; returns how many.
+static int read_list(const char *dir, long *v)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/frames", dir);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return -1;
+    int n = 0;
+    while (n < MAX_LIST && fscanf(f, "%ld", &v[n]) == 1)
+        n++;
+    fclose(f);
+    return n;
+}
+
+static void frame_name(char *buf, size_t len, const char *dir, long x, int w, int h)
+{
+    snprintf(buf, len, "%s/%07ld-%dx%d.pgm", dir, x, w, h);
+}
+
 static int serve(int argc, char **argv)
 {
     const char *seed = opt(argc, argv, "--seed", "1");
-    double step = strtod(opt(argc, argv, "--step", "25"), NULL);
     const char *dir = opt(argc, argv, "--dir", "/tmp/shanshui");
-    long keep = atol(opt(argc, argv, "--keep", "10"));
-    long ahead = atol(opt(argc, argv, "--ahead", "1"));
     int pid = atoi(opt(argc, argv, "--pid", "0"));
     Look l = look_of(argc, argv);
 
-    printf("%s: serve seed %s step %g dir %s keep %ld ahead %ld margin %d%% ink %d alpha %g\n", banner, seed, step,
-           dir, keep, ahead, l.margin, l.ink, l.alpha);
+    printf("%s: serve seed %s dir %s margin %d%% ink %d alpha %g\n", banner, seed, dir, l.margin, l.ink, l.alpha);
     fflush(stdout);
     prng_seed(seed);
     mem_init();
     Painter p;
     memset(&p, 0, sizeof p);
     LiveCtx lc = { dir, 0 };
-    long last = 0;                      // the newest frame written
+    long have[MAX_LIST * 2];            // positions painted at the current size, files on disk
+    int nhave = 0;
     char path[512], tmp[512], stop[512];
     snprintf(stop, sizeof stop, "%s/stop", dir);
-    long n = 1;
     for (;;) {
-        long want = 0, vw = l.width, vh = l.height;
-        for (;;) {
-            if (pid > 0 && kill(pid, 0) != 0) {
-                printf("viewer %d gone, exiting\n", pid);
-                return 0;
-            }
-            FILE *s = fopen(stop, "r");
-            if (s) {
-                fclose(s);
-                printf("stop file, exiting\n");
-                return 0;
-            }
-            if (read_nums(dir, "want", &want, NULL) != 1)
-                want = 0;
-            if (read_nums(dir, "view", &vw, &vh) != 2) {
-                vw = l.width;
-                vh = l.height;
-            }
-            if (vw != p.vw || vh != p.vh)
-                break;      // first frame, or a new size: paint now
-            if (n <= (want < 1 ? 1 : want) + ahead)
-                break;
-            kobo_sleep_ms(300);
+        if (pid > 0 && kill(pid, 0) != 0) {
+            printf("viewer %d gone, exiting\n", pid);
+            return 0;
+        }
+        FILE *s = fopen(stop, "r");
+        if (s) {
+            fclose(s);
+            printf("stop file, exiting\n");
+            return 0;
+        }
+        long vw, vh;
+        if (read_nums(dir, "view", &vw, &vh) != 2) {
+            vw = l.width;
+            vh = l.height;
+        }
+        long list[MAX_LIST];
+        int nlist = read_list(dir, list);
+        if (nlist < 0) {        // nothing asked for yet: the first frame
+            list[0] = 0;
+            nlist = 1;
         }
         int full = 0;
         if (vw != p.vw || vh != p.vh) {
             if (p.vw)
-                printf("view %ldx%ld (was %dx%d): painting frame %ld again\n", vw, vh, p.vw, p.vh, want < 1 ? 1 : want);
-            // Frames of the old size are of no use any more: the history starts again with this frame.
-            for (long k = last - keep - ahead - 1; k <= last; k++) {
-                if (k < 1)
-                    continue;
-                snprintf(tmp, sizeof tmp, "%s/%06ld-%dx%d.pgm", dir, k, p.vw, p.vh);
-                unlink(tmp);
+                printf("view %ldx%ld (was %dx%d): painting again\n", vw, vh, p.vw, p.vh);
+            for (int i = 0; i < nhave; i++) {
+                frame_name(path, sizeof path, dir, have[i], p.vw, p.vh);
+                unlink(path);
             }
+            nhave = 0;
             painter_free(&p);
             painter_init(&p, (int)vw, (int)vh, l.margin, l.ink, l.alpha);
             p.live_cb = live_snapshot;
             p.live_ctx = &lc;
-            n = want < 1 ? 1 : want;
             full = 1;
         }
-        double x = floor((n - 1) * step + 0.5);
+        // Forget what isn't listed any more.
+        for (int i = 0; i < nhave;) {
+            int listed = 0;
+            for (int j = 0; j < nlist && !listed; j++)
+                listed = list[j] == have[i];
+            if (listed) {
+                i++;
+                continue;
+            }
+            frame_name(path, sizeof path, dir, have[i], p.vw, p.vh);
+            unlink(path);
+            have[i] = have[--nhave];
+        }
+        // The most urgent missing one.
+        long x = -1;
+        for (int j = 0; j < nlist && x < 0; j++) {
+            int got = list[j] < 0;
+            for (int i = 0; i < nhave && !got; i++)
+                got = have[i] == list[j];
+            if (!got)
+                x = list[j];
+        }
+        if (x < 0 || nhave >= MAX_LIST * 2) {
+            kobo_sleep_ms(200);
+            continue;
+        }
         double t0 = kobo_now();
-        painter_frame(&p, x, full, full);
+        int live = full || !p.valid;
+        painter_frame(&p, (double)x, live, full);
         double t1 = kobo_now();
         snprintf(tmp, sizeof tmp, "%s/.frame.tmp", dir);
-        snprintf(path, sizeof path, "%s/%06ld-%dx%d.pgm", dir, n, p.vw, p.vh);
+        frame_name(path, sizeof path, dir, x, p.vw, p.vh);
         if (painter_write(&p, tmp) != 0 || rename(tmp, path) != 0) {
             printf("cannot write %s, exiting\n", path);
             return 1;
         }
-        last = n;
-        if (n > keep + ahead) {
-            snprintf(tmp, sizeof tmp, "%s/%06ld-%dx%d.pgm", dir, n - keep - ahead, p.vw, p.vh);
-            unlink(tmp);
-        }
+        have[nhave++] = x;
         mem_prune(x - 3000);
-        printf("frame %ld x %.0f %dx%d: %.1f s%s, %d chunks, %u KB\n", n, x, p.vw, p.vh, t1 - t0, full ? " (full)" : "",
-               MEM.n, (unsigned)(chunk_bytes() / 1024));
+        printf("x %ld %dx%d: %.1f s%s, %d chunks, %u KB\n", x, p.vw, p.vh, t1 - t0, live ? " (full)" : "", MEM.n,
+               (unsigned)(chunk_bytes() / 1024));
         fflush(stdout);
-        n++;
     }
 }
 

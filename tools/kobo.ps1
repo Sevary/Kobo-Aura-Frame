@@ -7,6 +7,7 @@
 #   kobo.ps1 stop                             ask the viewer to exit (run.sh stop)
 #   kobo.ps1 shot [-Out file.png]             screenshot of the framebuffer
 #   kobo.ps1 tap X Y [-Rot CW]                tap at screen pixel X,Y (in the given rotation: UR, CW, UD, CCW)
+#   kobo.ps1 hold X Y SECONDS [-Rot CW]       touch at X,Y, keep the finger there for SECONDS, then lift
 #   kobo.ps1 key power|light                  press the power or light button
 #   kobo.ps1 ping                             check that the Kobo answers on port 23
 #
@@ -150,8 +151,9 @@ switch ($Cmd) {
         $bmp.Dispose(); Remove-Item $raw
         "{0} ({1}x{2}, {3} bpp)" -f $Out, $w, $h, $bpp
     }
-    'tap' {
+    { $_ -in 'tap', 'hold' } {
         $fx = [int]$Rest[0]; $fy = [int]$Rest[1]
+        $ms = if ($Cmd -eq 'hold') { [int]([double]$Rest[2] * 1000) } else { 100 }
         $W = 758; $H = 1024    # native size, as in config.sh; inverse of input.sh map_touch with swap + mirror x
         switch ($Rot.ToUpper()) {
             'CW' { $rx = $fx; $ry = $fy }
@@ -161,11 +163,12 @@ switch ($Cmd) {
             default { throw "unknown rotation $Rot" }
         }
         # ABS_MT_POSITION_X/Y (53/54), ABS_MT_TOUCH_MAJOR (48), SYN; then lift (TOUCH_MAJOR 0), SYN. event1 = elan-touch.
-        # Each contact ends with SYN_MT_REPORT (0, 2) as the Aura's driver does. Down and lift are two writes, 100 ms apart.
+        # Each contact ends with SYN_MT_REPORT (0, 2) as the Aura's driver does. Down and lift are two writes, 100 ms apart
+        # for a tap, SECONDS apart for a hold.
         Send-Events '/dev/input/event1' @(@(3, 53, $rx), @(3, 54, $ry), @(3, 48, 10), @(0, 2, 0), @(0, 0, 0))
-        Start-Sleep -Milliseconds 100
+        Start-Sleep -Milliseconds $ms
         Send-Events '/dev/input/event1' @(@(3, 53, $rx), @(3, 54, $ry), @(3, 48, 0), @(0, 2, 0), @(0, 0, 0))
-        "tap at $fx,$fy ($Rot) = raw $rx,$ry"
+        "$Cmd at $fx,$fy ($Rot) = raw $rx,$ry, $ms ms"
     }
     'key' {
         $code = switch ($Rest[0]) { 'power' { 116 } 'light' { 90 } default { throw 'key power|light' } }

@@ -1,23 +1,25 @@
 # Shan Shui viewer settings. Sourced by run.sh. Environment variables win over these defaults.
 
 # Timing
-: "${INTERVAL:=20}"        # seconds per frame
+: "${INTERVAL:=30}"        # seconds per frame
 : "${FLASH_EVERY:=10}"     # full flashing refresh every N frames, against ghosting
 : "${MAX_FRAMES:=120}"     # 120 frames x 20 s = 40 minutes, then back to Nickel; 0 = endless
 : "${BAR_SECONDS:=10}"     # how long the control bar stays after a tap
 
 # Generator (bin/shanshui serve). SEED empty = a new landscape on every start (the time); set it to repeat one.
 : "${SEED:=}"
-: "${STEP:=25}"            # how far the view moves per frame, in landscape units (the view is 700 high, 523 wide in
+: "${STEP:=10}"            # how far the view moves per frame, in landscape units (the view is 700 high, 523 wide in
                            # portrait, 936 in landscape); 25 = 36 px in portrait
-: "${KEEP:=10}"            # frames kept for going back with left taps (in /tmp, 0.8 MB each)
-: "${AHEAD:=1}"            # frames painted ahead of the newest one shown
+: "${KEEP:=6}"             # frames kept for going back with left taps or holds (in /tmp, 0.8 MB each)
+: "${HOLD_STEP:=20}"       # a finger resting on the right quarter moves the view this far every second
+                           # (landscape units; on the left it goes back one kept frame per second)
+: "${AHEAD:=1}"            # timer steps painted ahead of the newest frame shown
 : "${GEN_NICE:=10}"        # the generator's priority (nice), so taps and the bar stay responsive
 : "${MARGIN:=20}"          # percent of the view painted ahead on each side, so scrolling only paints a strip
 # Darker than the browser: INK is the grey the generator's usual ink (rgb 100) becomes (0 = black, 100 = browser),
 # INK_ALPHA multiplies every stroke's opacity.
-: "${INK:=0}"
-: "${INK_ALPHA:=1.5}"
+: "${INK:=25}"
+: "${INK_ALPHA:=1.35}"
 
 # Screen. ROTATION is a canonical fbdepth rotation: UR (portrait), CW, UD or CCW. The generator paints for whatever
 # the screen is: in portrait the landscape fills the height and is cut at the sides. If a landscape rotation shows the
