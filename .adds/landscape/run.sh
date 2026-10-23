@@ -117,6 +117,11 @@ start_watchdog() {
     ) > /dev/null 2>&1 &
 }
 
+# Which of Nickel's processes are running (to compare before the viewer and after the restart).
+log_procs() {
+    log "processes $1: nickel=$(pidof nickel) hindenburg=$(pidof hindenburg) fmon=$(pidof fmon) sickel=$(pidof sickel) udevd=$(pidof udevd)"
+}
+
 # ---- frontlight (Nickel's light button is gone while Nickel is stopped) ----
 
 # Two ways to drive the light: a sysfs backlight if the kernel has one, else bin/frontlight (ioctl 241 on /dev/ntx_io,
@@ -250,7 +255,8 @@ png_size() {
 cleanup() {
     [ -n "$CLEANED" ] && return
     CLEANED=1
-    trap '' EXIT INT TERM
+    trap - EXIT
+    trap : INT TERM    # a no-op handler, not 'ignore': ignored signals would be inherited by the Nickel we start below
     log "cleanup: start"
     touch "$CLEANUP_MARK"
     stop_watchers
@@ -263,6 +269,8 @@ cleanup() {
         "$FBINK" -q -c -m -M -W GC16 "Returning to Kobo..."
         log "cleanup: starting Nickel"
         nickel_start
+        msleep 3000
+        log_procs "after restarting Nickel"
     fi
     touch "$DONE_MARK"
     rm -f "$PIDFILE"
@@ -310,6 +318,7 @@ fi
 
 if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
     log "already running"
+    "$FBINK" -q -W DU -y 1 -m "Landscape is already starting, please wait..."
     exit 0
 fi
 echo $$ > "$PIDFILE"
@@ -341,7 +350,7 @@ fi
 log "start: $NFRAMES frames, up to $MAX_FRAMES, ${INTERVAL}s each, rotation $ROTATION, touch=$TOUCH_DEV keys=$KEY_DEV"
 trap cleanup EXIT
 trap 'exit 1' INT TERM
-trap '' HUP
+trap : HUP           # no-op handler rather than 'ignore', so nothing we start inherits an ignored SIGHUP
 
 # Nickel needs a few variables from its own environment when it is restarted. Normally we inherit them from it
 # (NickelMenu spawns us); if not, take them from the running Nickel, as KOReader does.
@@ -360,7 +369,9 @@ find_frontlight
 FL_START=$FL_LEVEL
 fb_save
 start_watchdog
-nickel_stop
+log_procs "before stopping Nickel"
+"$FBINK" -q -W DU -y 1 -m "Starting Landscape..."
+nickel_stop || { "$FBINK" -q -W DU -y 1 -m "Landscape: Nickel did not exit, not starting"; exit 1; }
 NICKEL_STOPPED=1
 fb_setup
 bar_geometry
