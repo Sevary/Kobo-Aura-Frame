@@ -4,8 +4,9 @@
 #   run.sh stop           ask a running viewer to stop
 #   run.sh probe          log what this Kobo offers (busybox tools, input devices, framebuffer); changes nothing
 #   run.sh debug [SECS]   log raw and mapped taps for SECS seconds (default 60) with Nickel still running
-# While the viewer runs: tap the screen to show the control bar (" - 47 +   X" at the top, gone after BAR_SECONDS):
-# - and + change the light, the number toggles it on and off, X or the power button leaves. Settings are in config.sh.
+# While the viewer runs: tap the left or right quarter of the screen for the previous or next frame, tap the middle to
+# show the control bar (" - 47 +   X" at the top, gone after BAR_SECONDS): - and + change the light, the number toggles
+# it on and off, X or the power button leaves. Settings are in config.sh.
 BASE=${BASE:-/mnt/onboard/.adds/landscape}
 FBINK="$BASE/bin/fbink"
 FBDEPTH="$BASE/bin/fbdepth"
@@ -68,9 +69,10 @@ start_watchers() {
     mkfifo "$FIFO" || return 1
     exec 4<> "$FIFO"       # keeps the FIFO open, so writers never block and read -t can time out
     export ROTATION NATIVE_W NATIVE_H TOUCH_SWAP_XY TOUCH_MIRROR_X TOUCH_MIRROR_Y TOUCH_MAX_X TOUCH_MAX_Y TAP_GAP_MS TAP_ON
-    sh "$BASE/input.sh" touch "$TOUCH_DEV" "$FIFO" &
+    # stderr to /dev/null: when stop_watchers kills a watcher's dd | od pipeline, the watcher shell reports "Killed".
+    sh "$BASE/input.sh" touch "$TOUCH_DEV" "$FIFO" 2> /dev/null &
     TOUCH_PID=$!
-    sh "$BASE/input.sh" keys "$KEY_DEV" "$FIFO" &
+    sh "$BASE/input.sh" keys "$KEY_DEV" "$FIFO" 2> /dev/null &
     KEY_PID=$!
 }
 
@@ -88,11 +90,15 @@ read_timeout_works() {
     [ "$rc" -ne 0 ] && [ $((t1 - t0)) -ge 2 ]
 }
 
-# Children first (the dd | od pipeline), then the watcher itself. No wait: nothing here may block.
+# Children first (the dd | od pipeline), then the watcher itself. Waiting for the watchers (our own children, already
+# SIGKILLed, so it can't block) reaps them quietly, in case this shell would report them as "Killed" too.
 stop_watchers() {
     for p in $TOUCH_PID $KEY_PID; do
         pkill -9 -P "$p" 2>/dev/null
         kill -9 "$p" 2>/dev/null
+    done
+    for p in $TOUCH_PID $KEY_PID; do
+        wait "$p" 2>/dev/null
     done
     TOUCH_PID=
     KEY_PID=
@@ -228,6 +234,9 @@ bar_geometry() {
     PLUS_X1=$((${viewHoriOrigin:-0} + 9 * CELL_W))
     HIT_X0=$((${viewHoriOrigin:-0} + (BAR_COLS - 2) * CELL_W))
     HIT_Y1=$((${viewVertOrigin:-0} + 2 * CELL_H))
+    # Outside the bar: left quarter = previous frame, right quarter = next frame, the middle half = bar.
+    NAV_X0=$((${viewHoriOrigin:-0} + FB_W / 4))
+    NAV_X1=$((${viewHoriOrigin:-0} + FB_W * 3 / 4))
 }
 
 draw_bar() {
@@ -269,11 +278,27 @@ show_frame() {
     fi
 }
 
-next_frame() {
-    IDX=$((IDX % NFRAMES + 1))
+# show_step 1|-1: the next or previous frame (wrapping around). Every FLASH_EVERY-th frame shown, by timer or by tap,
+# gets a flashing refresh against ghosting.
+show_step() {
+    IDX=$(((IDX - 1 + $1 + NFRAMES) % NFRAMES + 1))
     CUR=$(sed -n "${IDX}p" "$FRAME_LIST")
-    if [ $((COUNT % FLASH_EVERY)) -eq 0 ]; then show_frame "$CUR" 1; else show_frame "$CUR" 0; fi
+    if [ $((FLIPS % FLASH_EVERY)) -eq 0 ]; then show_frame "$CUR" 1; else show_frame "$CUR" 0; fi
+    FLIPS=$((FLIPS + 1))
+}
+
+# The timer's next frame. Only these count towards MAX_FRAMES; frames chosen by tap don't shorten the run.
+next_frame() {
+    show_step 1
     COUNT=$((COUNT + 1))
+}
+
+# A tap on the left or right quarter: one frame back or forward, then the timer starts again from now.
+tap_step() {
+    show_step "$1"
+    log "tap: frame $IDX of $NFRAMES"
+    STATE=hidden
+    NEXT_AT=$(($(date +%s) + INTERVAL))
 }
 
 # Width and height of a PNG from its header (big-endian, bytes 16-23).
@@ -292,6 +317,7 @@ cleanup() {
     log "cleanup: start"
     touch "$CLEANUP_MARK"
     stop_watchers
+    exec 4<&-               # the FIFO, so Nickel doesn't inherit it
     rm -f "$FIFO" "$FRAME_LIST"
     if [ -n "$NICKEL_STOPPED" ]; then
         # leave the light as it was when we started
@@ -393,6 +419,7 @@ if [ -z "$NICKEL_HOME" ] && pkill -0 nickel 2>/dev/null; then
 fi
 
 COUNT=0
+FLIPS=0
 IDX=0
 CUR=
 STATE=hidden
@@ -428,32 +455,44 @@ while :; do
     case "$kind" in
         P) log "power button"; break ;;
         L)
+            log "light button"
             toggle_frontlight
             [ "$STATE" = bar ] && bar_used
             ;;
         T)
-            if [ "$STATE" = hidden ]; then
-                draw_bar
-                STATE=bar
-                BAR_SHOWN=$(date +%s)
-                BAR_UNTIL=$((BAR_SHOWN + BAR_SECONDS))
-            elif [ "$TAP_ON" = down ] && [ "$(date +%s)" -le "$BAR_SHOWN" ]; then
+            if [ "$STATE" = bar ] && [ "$TAP_ON" = down ] && [ "$(date +%s)" -le "$BAR_SHOWN" ]; then
                 :   # TAP_ON=down only: the same finger still resting on the screen, not a new tap
+            elif [ "$STATE" = hidden ] || [ "$fy" -gt "$HIT_Y1" ]; then
+                # Not on the bar (the bar's own cells win while it is shown, X included).
+                if [ "$fx" -ge 0 ] && [ "$fx" -lt "$NAV_X0" ]; then
+                    tap_step -1
+                elif [ "$fx" -ge "$NAV_X1" ]; then
+                    tap_step 1
+                elif [ "$STATE" = hidden ]; then
+                    log "bar shown (tap at $fx,$fy)"
+                    draw_bar
+                    STATE=bar
+                    BAR_SHOWN=$(date +%s)
+                    BAR_UNTIL=$((BAR_SHOWN + BAR_SECONDS))
+                else
+                    hide_bar                              # tap in the middle, below the bar
+                fi
             elif [ "$fx" -lt 0 ]; then
                 log "exit (tap, no coordinates)"
                 break
-            elif [ "$fy" -gt "$HIT_Y1" ]; then
-                hide_bar                                  # tap below the bar
             elif [ "$fx" -ge "$HIT_X0" ]; then
-                log "exit button"
+                log "bar: X (exit)"
                 break
             elif [ "$fx" -lt "$MINUS_X1" ]; then
+                log "bar: -"
                 step_frontlight -1
                 bar_used
             elif [ "$fx" -lt "$LEVEL_X1" ]; then
+                log "bar: light toggle"
                 toggle_frontlight
                 bar_used
             elif [ "$fx" -lt "$PLUS_X1" ]; then
+                log "bar: +"
                 step_frontlight 1
                 bar_used
             else

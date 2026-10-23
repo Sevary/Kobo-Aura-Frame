@@ -35,7 +35,7 @@ wifi_teardown() {
     grep -q "^${WIFI_MODULE} " /proc/modules || return 0
     killall -q -TERM restore-wifi-async.sh enable-wifi.sh obtain-ip.sh
     if [ -x /sbin/dhcpcd ]; then
-        dhcpcd -d -k "${INTERFACE:-eth0}"
+        dhcpcd -d -k "${INTERFACE:-eth0}" > /dev/null 2>&1
         killall -q -TERM udhcpc default.script
     else
         killall -q -TERM udhcpc default.script dhcpcd
@@ -45,8 +45,8 @@ wifi_teardown() {
         msleep 250
         n=$((n + 1))
     done
-    wpa_cli -i "${INTERFACE:-eth0}" terminate
-    [ "$WIFI_MODULE" = "dhd" ] && wlarm_le -i "${INTERFACE:-eth0}" down
+    wpa_cli -i "${INTERFACE:-eth0}" terminate > /dev/null 2>&1
+    [ "$WIFI_MODULE" = "dhd" ] && wlarm_le -i "${INTERFACE:-eth0}" down > /dev/null 2>&1
     ifconfig "${INTERFACE:-eth0}" down
     msleep 250
     rmmod "$WIFI_MODULE"
@@ -54,6 +54,7 @@ wifi_teardown() {
         msleep 250
         rmmod sdio_wifi_pwr
     fi
+    log "wifi_teardown: $WIFI_MODULE $(grep -q "^${WIFI_MODULE} " /proc/modules && echo 'still loaded' || echo removed)"
 }
 
 # Starts Nickel again and waits until it runs. Reboots if it doesn't (or if NICKEL_RESTART=reboot).
@@ -85,17 +86,19 @@ nickel_start() {
     unset INTERVAL FLASH_EVERY MAX_FRAMES BAR_SECONDS BAR_SIZE ROTATION DEPTH NICKEL_RESTART FRONTLIGHT_DIR         NATIVE_W NATIVE_H TOUCH_MAX_X TOUCH_MAX_Y TOUCH_SWAP_XY TOUCH_MIRROR_X TOUCH_MIRROR_Y TAP_GAP_MS TOUCH_DEV KEY_DEV         BASE KOBO_CONF NTX_IO
     # The viewer's cleanup runs with SIGINT/SIGTERM ignored. Ignored signals are inherited, so everything started below
     # starts from the default dispositions, otherwise the next "killall -TERM nickel" would be ignored.
+    # Their output goes to /dev/null: the viewer's stdout is log.txt on /mnt/onboard, and Nickel (and every script it runs
+    # until the next reboot) would otherwise keep that file open, which also gets in the way of USB storage mode.
     if [ -e /etc/init.d/on-animator.sh ]; then
-        ( trap - HUP INT TERM; msleep 400; /etc/init.d/on-animator.sh ) &
+        ( trap - HUP INT TERM; msleep 400; /etc/init.d/on-animator.sh ) < /dev/null > /dev/null 2>&1 &
     fi
     wifi_teardown
     [ -e /dev/mmcblk1p1 ] && grep -q " /mnt/sd " /proc/mounts && umount /mnt/sd 2>/dev/null
     rm -f /tmp/nickel-hardware-status
     mkfifo /tmp/nickel-hardware-status
     sync
-    ( trap - HUP INT TERM; exec /usr/local/Kobo/hindenburg ) &
-    ( trap - HUP INT TERM; LIBC_FATAL_STDERR_=1 exec /usr/local/Kobo/nickel -platform kobo -skipFontLoad ) &
-    [ "$PLATFORM" != "freescale" ] && ( trap - HUP INT TERM; exec udevadm trigger ) &
+    ( trap - HUP INT TERM; exec /usr/local/Kobo/hindenburg ) < /dev/null > /dev/null 2>&1 &
+    ( trap - HUP INT TERM; LIBC_FATAL_STDERR_=1 exec /usr/local/Kobo/nickel -platform kobo -skipFontLoad ) < /dev/null > /dev/null 2>&1 &
+    [ "$PLATFORM" != "freescale" ] && ( trap - HUP INT TERM; exec udevadm trigger ) < /dev/null > /dev/null 2>&1 &
     n=0
     while ! pkill -0 nickel 2>/dev/null; do
         if [ "$n" -ge 120 ]; then
