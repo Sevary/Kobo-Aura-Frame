@@ -49,7 +49,8 @@ int _close(int fd) { return (int)ret(ksys1(SYS_close, fd)); }
 int _lseek(int fd, int off, int whence) { return (int)ret(ksys3(SYS_lseek, fd, off, whence)); }
 int _unlink(const char *path) { return (int)ret(ksys1(SYS_unlink, path)); }
 int _link(const char *old, const char *new) { return (int)ret(ksys2(SYS_link, old, new)); }
-int _rename(const char *old, const char *new) { return (int)ret(ksys2(SYS_rename, old, new)); }
+// newlib's own rename() is link + unlink; the kernel's rename is atomic, which the frame hand-over relies on.
+int rename(const char *old, const char *new) { return (int)ret(ksys2(SYS_rename, old, new)); }
 int _getpid(void) { return (int)ksys0(SYS_getpid); }
 int _kill(int pid, int sig) { return (int)ret(ksys2(SYS_kill, pid, sig)); }
 int mkdir(const char *path, mode_t mode) { return (int)ret(ksys2(SYS_mkdir, path, mode)); }

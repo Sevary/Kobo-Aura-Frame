@@ -83,6 +83,7 @@ nickel_start() {
     cd / || true
     unset OLDPWD
     # Our own settings must not leak into Nickel (KOReader does the same: a polluted env can upset USB storage mode).
+    unset SSH_CLIENT SSH_CONNECTION SSH_PUBKEYINFO LOGNAME
     unset INTERVAL FLASH_EVERY MAX_FRAMES BAR_SECONDS BAR_SIZE ROTATION DEPTH NICKEL_RESTART FRONTLIGHT_DIR         NATIVE_W NATIVE_H TOUCH_MAX_X TOUCH_MAX_Y TOUCH_SWAP_XY TOUCH_MIRROR_X TOUCH_MIRROR_Y TAP_GAP_MS TOUCH_DEV KEY_DEV         BASE KOBO_CONF NTX_IO
     # The viewer's cleanup runs with SIGINT/SIGTERM ignored. Ignored signals are inherited, so everything started below
     # starts from the default dispositions, otherwise the next "killall -TERM nickel" would be ignored.

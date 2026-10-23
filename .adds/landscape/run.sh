@@ -533,8 +533,10 @@ trap : HUP           # no-op handler rather than 'ignore', so nothing we start i
 # Nickel needs a few variables from its own environment when it is restarted. Normally we inherit them from it
 # (NickelMenu spawns us); if not, take them from the running Nickel, as KOReader does.
 log "env: NICKEL_HOME=${NICKEL_HOME:-<unset>} LANG=${LANG:-<unset>} WIFI_MODULE=${WIFI_MODULE:-<unset>} INTERFACE=${INTERFACE:-<unset>}"
-if [ -z "$NICKEL_HOME" ] && pkill -0 nickel 2>/dev/null; then
-    export $(grep -s -E -e '^(DBUS_SESSION_BUS_ADDRESS|NICKEL_HOME|WIFI_MODULE|LANG|INTERFACE)=' "/proc/$(pidof -s nickel)/environ")
+# Started from a shell (ssh, telnet) instead of NickelMenu, PLATFORM, PRODUCT and the boot variables are missing too,
+# and a Nickel restarted without them hangs after "Returning to Kobo...".
+if { [ -z "$NICKEL_HOME" ] || [ -z "$PLATFORM" ]; } && pkill -0 nickel 2>/dev/null; then
+    export $(tr '\0' '\n' < "/proc/$(pidof -s nickel)/environ" | grep -s -E -e '^(DBUS_SESSION_BUS_ADDRESS|NICKEL_HOME|WIFI_MODULE|LANG|INTERFACE|PLATFORM|PRODUCT|RUNLEVEL|UBOOT_MMC|UBOOT_RECOVERY|boot_port|hwcfg_p|hwcfg_sz|waveform_p|waveform_sz|prevlevel|runlevel)=')
     log "env from Nickel: NICKEL_HOME=${NICKEL_HOME:-<unset>} LANG=${LANG:-<unset>}"
 fi
 

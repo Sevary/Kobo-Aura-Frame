@@ -1,8 +1,8 @@
 # Remote control of the Kobo Aura over Wi-Fi with SSH (key only; port 2222 from .adds/nm/ssh.ini: tap "SSH on" in NickelMenu after each reboot).
 #
 #   kobo.ps1 run "<command>"                  run a shell command, print its output
-#   kobo.ps1 deploy [-Frames]                 copy .adds/landscape (without frames unless -Frames) and .adds/nm/landscape.ini
-#   kobo.ps1 log [-Lines 40]                  tail /mnt/onboard/.adds/landscape/log.txt
+#   kobo.ps1 deploy [-Frames]                 copy .adds/<App> (without frames unless -Frames) and .adds/nm/<App>.ini
+#   kobo.ps1 log [-Lines 40]                  tail /mnt/onboard/.adds/<App>/log.txt
 #   kobo.ps1 start [log] [MAX_FRAMES]         start the viewer detached (default: with log)
 #   kobo.ps1 stop                             ask the viewer to exit (run.sh stop)
 #   kobo.ps1 shot [-Out file.png]             screenshot of the framebuffer
@@ -10,6 +10,7 @@
 #   kobo.ps1 key power|light                  press the power or light button
 #   kobo.ps1 ping                             check that the Kobo answers on port 23
 #
+# -App picks the app for deploy, log, start and stop: landscape (default) or ShanShui.
 # The Kobo's address: -Kobo, or $env:KOBO_IP, or the last one found. Its DHCP address changes after every viewer run
 # (Nickel restarts Wi-Fi), so if nothing answers on port 2222 the local /24 networks are scanned for it.
 # Needs ssh.exe and tar.exe on the PC (Windows 10+) and the key ~/.ssh/kobo_rsa (or -Key).
@@ -22,6 +23,7 @@ param(
     [int]$Lines = 40,
     [string]$Out = '',
     [string]$Rot = 'CW',
+    [ValidateSet('landscape', 'ShanShui')][string]$App = 'landscape',
     [int]$Port = 2222,
     [string]$Key = (Join-Path $HOME '.ssh\kobo_rsa')
 )
@@ -101,24 +103,24 @@ switch ($Cmd) {
         Push-Location (Join-Path $Root '.adds')
         try {
             $args = @('-cf', $tar)
-            if (-not $Frames) { $args += @('--exclude', 'landscape/frames') }
-            $args += @('landscape', 'nm/landscape.ini')
+            if (-not $Frames) { $args += @('--exclude', "$App/frames") }
+            $args += @('--exclude', "$App/log.txt", $App, "nm/$App.ini")
             & "$env:SystemRoot\System32\tar.exe" @args
             if ($LASTEXITCODE) { throw 'tar failed' }
         } finally { Pop-Location }
-        Write-Host ("deploying {0:N0} KB" -f ((Get-Item $tar).Length / 1KB))
+        Write-Host ("deploying $App, {0:N0} KB" -f ((Get-Item $tar).Length / 1KB))
         Send-File $tar "tar xf - -C $Remote"
-        [void](Invoke-Kobo "chmod +x $Remote/landscape/*.sh $Remote/landscape/bin/* 2>/dev/null; sync")
+        [void](Invoke-Kobo "chmod +x $Remote/$App/*.sh $Remote/$App/bin/* 2>/dev/null; sync")
         Remove-Item $tar
         Write-Host 'done'
     }
-    'log' { (Invoke-Kobo "tail -n $Lines $Remote/landscape/log.txt").Text }
+    'log' { (Invoke-Kobo "tail -n $Lines $Remote/$App/log.txt").Text }
     'start' {
         $a = if ($Rest) { $Rest -join ' ' } else { 'log' }
-        $r = Invoke-Kobo "nohup /bin/sh $Remote/landscape/run.sh $a > /dev/null 2>&1 < /dev/null &"
-        'started: run.sh ' + $a
+        $r = Invoke-Kobo "nohup /bin/sh $Remote/$App/run.sh $a > /dev/null 2>&1 < /dev/null &"
+        "started: $App/run.sh $a"
     }
-    'stop' { [void](Invoke-Kobo "/bin/sh $Remote/landscape/run.sh stop"); 'stop requested' }
+    'stop' { [void](Invoke-Kobo "/bin/sh $Remote/$App/run.sh stop"); 'stop requested' }
     'shot' {
         if (-not $Out) { $Out = Join-Path $Root ('shot-{0}.png' -f (Get-Date -Format 'HHmmss')) }
         $g = (Invoke-Kobo 'cat /sys/class/graphics/fb0/bits_per_pixel /sys/class/graphics/fb0/virtual_size /sys/class/graphics/fb0/stride').Text -split "`n"
@@ -170,5 +172,5 @@ switch ($Cmd) {
         Send-Events '/dev/input/event0' @(@(1, $code, 1), @(0, 0, 0), @(1, $code, 0), @(0, 0, 0))
         "key $($Rest[0]) sent"
     }
-    default { Get-Content $PSCommandPath -TotalCount 14 | Select-Object -Skip 1 | ForEach-Object { $_ -replace '^# ?', '' } }
+    default { Get-Content $PSCommandPath -TotalCount 15 | Select-Object -Skip 1 | ForEach-Object { $_ -replace '^# ?', '' } }
 }
