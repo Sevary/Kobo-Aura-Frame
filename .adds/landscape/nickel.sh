@@ -102,7 +102,7 @@ nickel_start() {
     n=0
     while ! pkill -0 nickel 2>/dev/null; do
         if [ "$n" -ge 120 ]; then
-            echo "$(date): Nickel did not start, rebooting" >> "$LOG"
+            log "Nickel did not start, rebooting"
             /sbin/reboot
             return
         fi

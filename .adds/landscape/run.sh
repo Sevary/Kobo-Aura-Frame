@@ -1,6 +1,7 @@
 #!/bin/sh
 # Landscape viewer for the Kobo Aura (N514). Started from NickelMenu.
-#   run.sh [MAX_FRAMES]   stop Nickel, show the frames, then give the screen back to Nickel
+#   run.sh [log] [MAX_FRAMES]   stop Nickel, show the frames, then give the screen back to Nickel;
+#                               "log" writes log.txt (off by default; probe and debug always log)
 #   run.sh stop           ask a running viewer to stop
 #   run.sh probe          log what this Kobo offers (busybox tools, input devices, framebuffer); changes nothing
 #   run.sh debug [SECS]   log raw and mapped taps for SECS seconds (default 60) with Nickel still running
@@ -22,7 +23,13 @@ FRAME_LIST="/tmp/landscape-frames.txt"
 
 export LD_LIBRARY_PATH="$BASE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-log() { echo "$(date): $*" >> "$LOG"; }
+# Writes to log.txt only with LOG_ON (the "log" parameter); always returns 0.
+log() { [ -z "$LOG_ON" ] || echo "$(date): $*" >> "$LOG"; }
+LOG_ON=
+if [ "$1" = log ]; then
+    LOG_ON=1
+    shift
+fi
 
 . "$BASE/config.sh"
 . "$BASE/nickel.sh"
@@ -31,15 +38,19 @@ FBINK="$BASE/bin/fbink"
 CMD=run
 case "$1" in
     stop) touch "$STOP"; exit 0 ;;
-    probe) CMD=probe ;;
-    debug) CMD=debug; DEBUG_SECONDS=${2:-60} ;;
+    probe) CMD=probe; LOG_ON=1 ;;
+    debug) CMD=debug; LOG_ON=1; DEBUG_SECONDS=${2:-60} ;;
     "") ;;
-    *[!0-9]*) echo "usage: run.sh [MAX_FRAMES|stop|probe|debug [SECS]]" >&2; exit 2 ;;
+    *[!0-9]*) echo "usage: run.sh [log] [MAX_FRAMES] | stop | probe | debug [SECS]" >&2; exit 2 ;;
     *) MAX_FRAMES=$1 ;;
 esac
 
-[ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 200000 ] && : > "$LOG"
-exec >> "$LOG" 2>&1 < /dev/null
+if [ -n "$LOG_ON" ]; then
+    [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 200000 ] && : > "$LOG"
+    exec >> "$LOG" 2>&1 < /dev/null
+else
+    exec > /dev/null 2>&1 < /dev/null
+fi
 
 # ---- helpers ---------------------------------------------------------------
 
@@ -118,7 +129,7 @@ start_watchdog() {
             [ "$n" -ge 40 ] && break
         done
         [ -f "$DONE_MARK" ] && exit 0
-        echo "$(date): watchdog: Nickel was not restored, rebooting" >> "$LOG"
+        log "watchdog: Nickel was not restored, rebooting"
         sync
         /sbin/reboot
     ) > /dev/null 2>&1 &

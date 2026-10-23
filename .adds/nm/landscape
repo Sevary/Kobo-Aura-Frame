@@ -1,8 +1,9 @@
 menu_item :main :Landscape :cmd_spawn :quiet:exec /mnt/onboard/.adds/landscape/run.sh
+menu_item :main :Landscape (log) :cmd_spawn :quiet:exec /mnt/onboard/.adds/landscape/run.sh log
 
 # Test entries (remove once the viewer works). Results are in /mnt/onboard/.adds/landscape/log.txt
 menu_item :main :Landscape probe :cmd_output :9000:/bin/sh /mnt/onboard/.adds/landscape/run.sh probe; tail -n 30 /mnt/onboard/.adds/landscape/log.txt
 menu_item :main :Landscape touch debug :cmd_spawn :/bin/sh /mnt/onboard/.adds/landscape/run.sh debug 60
-menu_item :main :Landscape short run :cmd_spawn :quiet:INTERVAL=5 exec /bin/sh /mnt/onboard/.adds/landscape/run.sh 3
-menu_item :main :Landscape bar test :cmd_spawn :quiet:INTERVAL=60 exec /bin/sh /mnt/onboard/.adds/landscape/run.sh 3
+menu_item :main :Landscape short run :cmd_spawn :quiet:INTERVAL=5 exec /bin/sh /mnt/onboard/.adds/landscape/run.sh log 3
+menu_item :main :Landscape bar test :cmd_spawn :quiet:INTERVAL=60 exec /bin/sh /mnt/onboard/.adds/landscape/run.sh log 3
 menu_item :main :Landscape light test :cmd_output :9500:F=/mnt/onboard/.adds/landscape/bin/frontlight; $F 0; echo "off: exit $?"; sleep 2; $F 60; echo "on 60: exit $?"
