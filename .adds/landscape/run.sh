@@ -253,6 +253,16 @@ fb_setup() {
         [ "$png_wide" != "$fb_wide" ] && FIT=1
     fi
     log "screen $ROTATION: ${screenWidth}x${screenHeight}, view ${FB_W}x${FB_H} at ${viewHoriOrigin:-0},${viewVertOrigin:-0}, glyph ${glyphWidth}x${glyphHeight}, fit frames $FIT"
+    # FBInk v1.25 on the Aura reports (and draws at) a bogus horizontal origin after rotating to landscape: CW gives
+    # "view 1014x758 at 246,3", a view that sticks out of the 1024 px screen. Then use the real origin (the 10 hidden
+    # bezel pixels are on the right in CW, on the left in CCW, going by the touch mapping) and shift everything fbink
+    # draws by SHIFT_X (-X for text, x= for images).
+    VIEW_X=${viewHoriOrigin:-0}
+    if [ -n "$screenWidth" ] && [ $((VIEW_X + FB_W)) -gt "$screenWidth" ]; then
+        if [ "$ROTATION" = CCW ]; then VIEW_X=$((screenWidth - FB_W)); else VIEW_X=0; fi
+        log "fbink's view origin x=${viewHoriOrigin} is off screen, using x=$VIEW_X"
+    fi
+    SHIFT_X=$((VIEW_X - ${viewHoriOrigin:-0}))
 }
 
 # The bar has two rows:
@@ -273,14 +283,14 @@ bar_geometry() {
     fi
     # Hit areas reach down one more controls row, so a thumb can hit them; the info row counts as the control below
     # it. X is checked first.
-    MINUS_X1=$((${viewHoriOrigin:-0} + 2 * CELL_W))
-    LEVEL_X1=$((${viewHoriOrigin:-0} + 5 * CELL_W))
-    PLUS_X1=$((${viewHoriOrigin:-0} + 7 * CELL_W))
-    HIT_X0=$((${viewHoriOrigin:-0} + (BAR_COLS - 2) * CELL_W))
+    MINUS_X1=$((VIEW_X + 2 * CELL_W))
+    LEVEL_X1=$((VIEW_X + 5 * CELL_W))
+    PLUS_X1=$((VIEW_X + 7 * CELL_W))
+    HIT_X0=$((VIEW_X + (BAR_COLS - 2) * CELL_W))
     HIT_Y1=$((${viewVertOrigin:-0} + INFO_H + 2 * CELL_H))
     # Outside the bar: left quarter = previous frame, right quarter = next frame, the middle half = bar.
-    NAV_X0=$((${viewHoriOrigin:-0} + FB_W / 4))
-    NAV_X1=$((${viewHoriOrigin:-0} + FB_W * 3 / 4))
+    NAV_X0=$((VIEW_X + FB_W / 4))
+    NAV_X1=$((VIEW_X + FB_W * 3 / 4))
 }
 
 draw_bar() {
@@ -302,7 +312,7 @@ draw_info() {
     now=$(date +%H:%M)
     pad=$((INFO_COLS - 2 - ${#now} - ${#right}))
     [ "$pad" -lt 1 ] && pad=1
-    "$FBINK" -q -W DU -y 0 -x 0 -S "$INFO_SIZE" -C WHITE -B BLACK " ${now}$(printf "%${pad}s" "")${right} "
+    "$FBINK" -q -W DU -y 0 -x 0 -X "$SHIFT_X" -S "$INFO_SIZE" -C WHITE -B BLACK " ${now}$(printf "%${pad}s" "")${right} "
 }
 
 # The controls row, right below the info row.
@@ -316,7 +326,7 @@ bar_text() {
     lpad=$(((n - ${#label} + 1) / 2))
     flip_txt=$(printf "%${lpad}s%s%$((n - ${#label} - lpad))s" "" "$label" "")
     # "--": the text starts with "-", which fbink would otherwise take for options (and draw nothing).
-    "$FBINK" -q -W DU -y 0 -Y "$INFO_H" -x 0 -S "$BAR_SIZE" -C WHITE -B BLACK -- "- ${lvl} +${flip_txt} X"
+    "$FBINK" -q -W DU -y 0 -Y "$INFO_H" -x 0 -X "$SHIFT_X" -S "$BAR_SIZE" -C WHITE -B BLACK -- "- ${lvl} +${flip_txt} X"
 }
 
 # After a bar cell was used: show the new level and keep the bar while it's being used.
@@ -335,6 +345,7 @@ hide_bar() {
 # centred on a cleared screen. With CLOCK_UPDATE=minute the info row stays on top of every frame.
 show_frame() {
     img="file=$1"
+    [ "${SHIFT_X:-0}" != 0 ] && img="$img,x=$SHIFT_X"
     opts="-q -W GC16 -a"
     [ "$2" = 1 ] && opts="$opts -f"
     if [ "$FIT" = 1 ]; then
