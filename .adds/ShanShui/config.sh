@@ -1,7 +1,7 @@
 # Shan Shui viewer settings. Sourced by run.sh. Environment variables win over these defaults.
 
 # Timing
-: "${INTERVAL:=30}"        # seconds per frame
+: "${INTERVAL:=60}"        # seconds per frame
 : "${FLASH_EVERY:=10}"     # full flashing refresh every N frames, against ghosting
 : "${MAX_FRAMES:=120}"     # 120 frames x 20 s = 40 minutes, then back to Nickel; 0 = endless
 : "${BAR_SECONDS:=10}"     # how long the control bar stays after a tap
@@ -11,7 +11,7 @@
 : "${STEP:=10}"            # how far the view moves per frame, in landscape units (the view is 700 high, 523 wide in
                            # portrait, 936 in landscape); 25 = 36 px in portrait
 : "${KEEP:=6}"             # frames kept for going back with left taps or holds (in /tmp, 0.8 MB each)
-: "${HOLD_STEP:=20}"       # a finger resting on the right quarter moves the view this far every second
+: "${HOLD_STEP:=100}"      # a finger resting on the right quarter moves the view this far every second
                            # (landscape units; on the left it goes back one kept frame per second)
 : "${AHEAD:=1}"            # timer steps painted ahead of the newest frame shown
 : "${GEN_NICE:=10}"        # the generator's priority (nice), so taps and the bar stay responsive
