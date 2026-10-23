@@ -19,14 +19,15 @@ ARCH=(-mthumb -march=armv7-a+fp -mfloat-abi=hard)
 CFLAGS=("${ARCH[@]}" -std=gnu11 -O2 -ffp-contract=off
         -fno-builtin-sin -fno-builtin-cos -fno-builtin-atan2 -fno-builtin-pow -fno-builtin-log -fno-builtin-exp
         -ffunction-sections -fdata-sections
-        -Wall -Wextra -Wno-unused-parameter -I "$SRC")
+        -Wall -Wextra -Wno-unused-parameter -Wno-override-init -I "$SRC")
 LDFLAGS=("${ARCH[@]}" -static -nostartfiles -T "$SRC/sys/kobo.ld"
          -Wl,--gc-sections -Wl,-z,max-page-size=0x1000 -Wl,-z,noexecstack -Wl,--build-id=none)
 
 mkdir -p "$(dirname "$OUT")"
 "$CC" "${CFLAGS[@]}" "${LDFLAGS[@]}" -o "$OUT" \
     "$SRC/sys/start.S" "$SRC/sys/syscalls.c" \
-    "$SRC/main.c" "$SRC/selftest.c" "$SRC/prng.c" \
+    "$SRC/main.c" "$SRC/selftest.c" "$SRC/prng.c" "$SRC/js.c" "$SRC/noise.c" "$SRC/shapes.c" \
+    "$SRC/tree.c" "$SRC/mount.c" "$SRC/arch.c" "$SRC/plan.c" "$SRC/raster.c" \
     -lm -lc -lgcc
-"$BIN/arm-none-eabi-strip" "$OUT"
+[ -n "$KEEP_SYMBOLS" ] || "$BIN/arm-none-eabi-strip" "$OUT"    # KEEP_SYMBOLS=1 for profiling
 echo "wrote $OUT ($(wc -c < "$OUT") bytes)"
