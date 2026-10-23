@@ -1,6 +1,7 @@
 #!/bin/sh
 # Input watcher for the Landscape viewer.
-#   input.sh touch <device> <outfile>   writes "T fbx fby rawx rawy" for every tap (framebuffer pixels)
+#   input.sh touch <device> <outfile>   writes "T fbx fby rawx rawy" for every tap (framebuffer pixels), when the finger
+#                                       is lifted (TAP_ON=lift) or when it first touches (TAP_ON=down, split by TAP_GAP_MS)
 #   input.sh keys  <device> <outfile>   writes "P" when the power button is pressed, "L" when the light button is released
 # Without od it can't decode events, so it writes "T -1 -1 -1 -1" / "P" for any activity, at most once per second.
 # Settings come from the environment (see config.sh). INPUT_ONESHOT=1 decodes the whole device/file once and exits (for tests).
@@ -12,7 +13,7 @@ OUT=$3
 
 : "${ROTATION:=CW}" "${NATIVE_W:=758}" "${NATIVE_H:=1024}"
 : "${TOUCH_SWAP_XY:=0}" "${TOUCH_MIRROR_X:=0}" "${TOUCH_MIRROR_Y:=0}"
-: "${TOUCH_MAX_X:=0}" "${TOUCH_MAX_Y:=0}" "${TAP_GAP_MS:=250}"
+: "${TOUCH_MAX_X:=0}" "${TOUCH_MAX_Y:=0}" "${TAP_GAP_MS:=250}" "${TAP_ON:=lift}"
 
 TMP="/tmp/landscape-input.$$.txt"
 trap 'rm -f "$TMP"' EXIT
@@ -41,11 +42,45 @@ map_touch() {
 
 last_ms=-100000
 armed=
+down=
+lifted=
 cx=
 cy=
 
 # Reads the events in $TMP: one input_event (32-bit ARM, 16 bytes) per line, bytes as decimals.
-decode_touch() {
+# A tap is emitted when the finger is lifted: the Aura's touch driver ("phoenix" protocol in KOReader) reports
+# ABS_MT_TOUCH_MAJOR = 0 with the last position; BTN_TOUCH = 0 is accepted too. The position is the last one reported.
+decode_touch_lift() {
+    while read -r b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15; do
+        [ -n "$b15" ] || continue
+        type=$((b8 + b9 * 256))
+        code=$((b10 + b11 * 256))
+        val=$((b12 + b13 * 256))
+        case "$type:$code" in
+            3:53 | 3:0) cx=$val ;;   # ABS_MT_POSITION_X / ABS_X
+            3:54 | 3:1) cy=$val ;;   # ABS_MT_POSITION_Y / ABS_Y
+            3:48) [ "$b12$b13$b14$b15" = 0000 ] && lifted=1 ;;   # ABS_MT_TOUCH_MAJOR = 0
+            1:330) [ "$b12" -eq 0 ] && lifted=1 ;;              # BTN_TOUCH released
+            0:0)                                                # SYN_REPORT
+                if [ -n "$lifted" ]; then
+                    if [ -n "$down" ] && [ -n "$cx" ] && [ -n "$cy" ]; then
+                        map_touch "$cx" "$cy"
+                        echo "T $FX $FY $cx $cy" >&5
+                    fi
+                    down=
+                    lifted=
+                    cx=
+                    cy=
+                elif [ -n "$cx" ] && [ -n "$cy" ]; then
+                    down=1
+                fi
+                ;;
+        esac
+    done < "$TMP"
+}
+
+# The older way: a tap starts with the first event after a pause of more than TAP_GAP_MS.
+decode_touch_down() {
     while read -r b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15; do
         [ -n "$b15" ] || continue
         # Seconds are reduced so the milliseconds fit in 32 bits; a wrap just starts a new tap.
@@ -113,5 +148,8 @@ while :; do
         fi
         continue
     fi
-    if [ "$MODE" = keys ]; then decode_keys; else decode_touch; fi
+    if [ "$MODE" = keys ]; then decode_keys
+    elif [ "$TAP_ON" = down ]; then decode_touch_down
+    else decode_touch_lift
+    fi
 done

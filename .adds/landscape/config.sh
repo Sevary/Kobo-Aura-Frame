@@ -12,7 +12,9 @@
 : "${DEPTH:=8}"            # framebuffer bit depth while the viewer runs (restored on exit)
 
 # Control bar: fbink font scale of the bar row. One cell is 8 px * BAR_SIZE wide (8 -> 64 px).
+# The bar needs 11 cells (" - 47 +    X"); BAR_SIZE is lowered if the screen is too narrow for that.
 : "${BAR_SIZE:=8}"
+: "${LIGHT_STEP:=10}"      # how much the - and + cells change the frontlight (0-100)
 
 # Frontlight directory under /sys/class/backlight (empty = first one found; "run.sh probe" lists them).
 : "${FRONTLIGHT_DIR:=}"
@@ -30,7 +32,8 @@
 : "${TOUCH_SWAP_XY:=1}"    # 1 if the panel reports x and y the other way round
 : "${TOUCH_MIRROR_X:=1}"   # 1 to mirror the native x axis
 : "${TOUCH_MIRROR_Y:=0}"   # 1 to mirror the native y axis
-: "${TAP_GAP_MS:=400}"     # events further apart than this start a new tap
+: "${TAP_ON:=lift}"        # lift: a tap counts when the finger is lifted; down: when it touches (old way, uses TAP_GAP_MS)
+: "${TAP_GAP_MS:=400}"     # TAP_ON=down only: events further apart than this start a new tap
 
 # Input device nodes. Leave empty to detect them from /proc/bus/input/devices.
 : "${TOUCH_DEV:=}"

@@ -4,8 +4,8 @@
 #   run.sh stop           ask a running viewer to stop
 #   run.sh probe          log what this Kobo offers (busybox tools, input devices, framebuffer); changes nothing
 #   run.sh debug [SECS]   log raw and mapped taps for SECS seconds (default 60) with Nickel still running
-# While the viewer runs: tap the screen to show the control bar (X at the top right, gone after BAR_SECONDS),
-# tap X or press the power button to leave. Settings are in config.sh.
+# While the viewer runs: tap the screen to show the control bar (" - 47 +   X" at the top, gone after BAR_SECONDS):
+# - and + change the light, the number toggles it on and off, X or the power button leaves. Settings are in config.sh.
 BASE=${BASE:-/mnt/onboard/.adds/landscape}
 FBINK="$BASE/bin/fbink"
 FBDEPTH="$BASE/bin/fbdepth"
@@ -67,7 +67,7 @@ start_watchers() {
     rm -f "$FIFO"
     mkfifo "$FIFO" || return 1
     exec 4<> "$FIFO"       # keeps the FIFO open, so writers never block and read -t can time out
-    export ROTATION NATIVE_W NATIVE_H TOUCH_SWAP_XY TOUCH_MIRROR_X TOUCH_MIRROR_Y TOUCH_MAX_X TOUCH_MAX_Y TAP_GAP_MS
+    export ROTATION NATIVE_W NATIVE_H TOUCH_SWAP_XY TOUCH_MIRROR_X TOUCH_MIRROR_Y TOUCH_MAX_X TOUCH_MAX_Y TAP_GAP_MS TAP_ON
     sh "$BASE/input.sh" touch "$TOUCH_DEV" "$FIFO" &
     TOUCH_PID=$!
     sh "$BASE/input.sh" keys "$KEY_DEV" "$FIFO" &
@@ -177,6 +177,19 @@ toggle_frontlight() {
     fi
 }
 
+# step_frontlight -1|1: one LIGHT_STEP (0-100 scale) down or up, kept within 0..FL_MAX.
+step_frontlight() {
+    [ "$FL_MODE" = none ] && return 0
+    old=${FL_LEVEL:-0}
+    lvl=$((old + $1 * LIGHT_STEP * FL_MAX / 100))
+    [ "$lvl" -lt 0 ] && lvl=0
+    [ "$lvl" -gt "$FL_MAX" ] && lvl=$FL_MAX
+    [ "$lvl" = "$old" ] && return 0
+    [ "$lvl" -eq 0 ] && FL_LAST=$old    # so a later toggle brings back the level from before
+    set_frontlight "$lvl"
+    log "frontlight $old -> $lvl"
+}
+
 fb_save() {
     ORIG_ROTA=$(cat /sys/class/graphics/fb0/rotate 2>/dev/null)
     ORIG_BPP=$(cat /sys/class/graphics/fb0/bits_per_pixel 2>/dev/null)
@@ -197,13 +210,22 @@ fb_setup() {
     log "screen $ROTATION: ${screenWidth}x${screenHeight}, view ${FB_W}x${FB_H} at ${viewHoriOrigin:-0},${viewVertOrigin:-0}, glyph ${glyphWidth}x${glyphHeight}"
 }
 
-# Bar geometry for the current BAR_SIZE: one row of BAR_COLS cells: " LIGHT" on the left, X in the last cell.
+# Bar geometry for the current BAR_SIZE: one row of BAR_COLS cells:
+#   cell 0-2 " - ", cell 3-5 the level ("  5", " 47", "100", "OFF"), cell 6-7 " +", X in the last cell.
 bar_geometry() {
     CELL_W=$((glyphWidth * BAR_SIZE))
     CELL_H=$((glyphHeight * BAR_SIZE))
     BAR_COLS=$((FB_W / CELL_W))
-    # Hit areas are generous so a thumb can hit them: twice the bar height, LIGHT = first 7 cells, X = last 2 cells.
-    LIGHT_X1=$((${viewHoriOrigin:-0} + 7 * CELL_W))
+    if [ "$BAR_COLS" -lt 11 ] && [ "$BAR_SIZE" -gt 1 ]; then
+        BAR_SIZE=$((BAR_SIZE - 1))
+        bar_geometry
+        return
+    fi
+    # Hit areas are generous so a thumb can hit them: twice the bar height, - = cells 0-2, level = cells 3-5,
+    # + = cells 6-8, X = last 2 cells (checked first, so it wins where + and X meet on a narrow screen).
+    MINUS_X1=$((${viewHoriOrigin:-0} + 3 * CELL_W))
+    LEVEL_X1=$((${viewHoriOrigin:-0} + 6 * CELL_W))
+    PLUS_X1=$((${viewHoriOrigin:-0} + 9 * CELL_W))
     HIT_X0=$((${viewHoriOrigin:-0} + (BAR_COLS - 2) * CELL_W))
     HIT_Y1=$((${viewVertOrigin:-0} + 2 * CELL_H))
 }
@@ -218,8 +240,18 @@ draw_bar() {
 }
 
 bar_text() {
-    spaces=$(printf "%$((BAR_COLS - 7))s" "")
-    "$FBINK" -q -W DU -y 0 -x 0 -S "$BAR_SIZE" -C WHITE -B BLACK " LIGHT${spaces}X"
+    if [ "$FL_MODE" = none ]; then lvl="---"
+    elif [ "${FL_LEVEL:-0}" -eq 0 ]; then lvl="OFF"
+    else lvl=$(printf "%3d" $((FL_LEVEL * 100 / FL_MAX)))
+    fi
+    spaces=$(printf "%$((BAR_COLS - 9))s" "")
+    "$FBINK" -q -W DU -y 0 -x 0 -S "$BAR_SIZE" -C WHITE -B BLACK " - ${lvl} +${spaces}X"
+}
+
+# After a bar cell was used: show the new level and keep the bar while it's being used.
+bar_used() {
+    draw_bar
+    BAR_UNTIL=$(($(date +%s) + BAR_SECONDS))
 }
 
 hide_bar() {
@@ -395,15 +427,18 @@ while :; do
     read -t 1 -r kind fx fy rx ry <&4 || continue
     case "$kind" in
         P) log "power button"; break ;;
-        L) toggle_frontlight ;;
+        L)
+            toggle_frontlight
+            [ "$STATE" = bar ] && bar_used
+            ;;
         T)
             if [ "$STATE" = hidden ]; then
                 draw_bar
                 STATE=bar
                 BAR_SHOWN=$(date +%s)
                 BAR_UNTIL=$((BAR_SHOWN + BAR_SECONDS))
-            elif [ "$(date +%s)" -le "$BAR_SHOWN" ]; then
-                :   # the same finger still resting on the screen, not a new tap
+            elif [ "$TAP_ON" = down ] && [ "$(date +%s)" -le "$BAR_SHOWN" ]; then
+                :   # TAP_ON=down only: the same finger still resting on the screen, not a new tap
             elif [ "$fx" -lt 0 ]; then
                 log "exit (tap, no coordinates)"
                 break
@@ -412,9 +447,15 @@ while :; do
             elif [ "$fx" -ge "$HIT_X0" ]; then
                 log "exit button"
                 break
-            elif [ "$fx" -lt "$LIGHT_X1" ]; then
+            elif [ "$fx" -lt "$MINUS_X1" ]; then
+                step_frontlight -1
+                bar_used
+            elif [ "$fx" -lt "$LEVEL_X1" ]; then
                 toggle_frontlight
-                BAR_UNTIL=$(($(date +%s) + BAR_SECONDS))  # keep the bar while it's being used
+                bar_used
+            elif [ "$fx" -lt "$PLUS_X1" ]; then
+                step_frontlight 1
+                bar_used
             else
                 hide_bar                                  # tap on the empty part of the bar
             fi
