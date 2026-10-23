@@ -8,12 +8,18 @@
 
 # Screen. ROTATION is a canonical fbdepth rotation: UR (portrait), CW, UD or CCW.
 # Frames are landscape images, so use CW or CCW. If the picture is upside down, switch to the other one.
+# The bar's FLIP button switches between UR and this landscape rotation (CW if ROTATION is a portrait one).
 : "${ROTATION:=CW}"
 : "${DEPTH:=8}"            # framebuffer bit depth while the viewer runs (restored on exit)
 
-# Control bar: fbink font scale of the bar row. One cell is 8 px * BAR_SIZE wide (8 -> 64 px).
-# The bar needs 11 cells (" - 47 +    X"); BAR_SIZE is lowered if the screen is too narrow for that.
+# Control bar, two rows. Info row: time and battery, fbink font scale INFO_SIZE (3 -> 24 px high).
+# Controls row: fbink font scale BAR_SIZE. One cell is 8 px * BAR_SIZE wide (8 -> 64 px). It needs 11 cells
+# ("-  47 + F X"); BAR_SIZE is lowered if the screen is too narrow for that.
+: "${INFO_SIZE:=3}"
 : "${BAR_SIZE:=8}"
+# When the time (and battery) are updated: "tap" = the info row is shown with the bar only (updated when the bar is
+# drawn and on the full minute while it is up); "minute" = the info row stays on screen and is updated every minute.
+: "${CLOCK_UPDATE:=tap}"
 : "${LIGHT_STEP:=10}"      # how much the - and + cells change the frontlight (0-100)
 
 # Frontlight directory under /sys/class/backlight (empty = first one found; "run.sh probe" lists them).

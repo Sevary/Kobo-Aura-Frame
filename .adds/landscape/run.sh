@@ -5,8 +5,9 @@
 #   run.sh probe          log what this Kobo offers (busybox tools, input devices, framebuffer); changes nothing
 #   run.sh debug [SECS]   log raw and mapped taps for SECS seconds (default 60) with Nickel still running
 # While the viewer runs: tap the left or right quarter of the screen for the previous or next frame, tap the middle to
-# show the control bar (" - 47 +   X" at the top, gone after BAR_SECONDS): - and + change the light, the number toggles
-# it on and off, X or the power button leaves. Settings are in config.sh.
+# show the bar at the top (gone after BAR_SECONDS): a small row with the time and battery, and the controls
+# "-  47 +  FLIP  X": - and + change the light, the number toggles it on and off, FLIP switches between landscape and
+# portrait, X or the power button leaves. Settings are in config.sh.
 BASE=${BASE:-/mnt/onboard/.adds/landscape}
 FBINK="$BASE/bin/fbink"
 FBDEPTH="$BASE/bin/fbdepth"
@@ -244,13 +245,24 @@ fb_setup() {
     eval "$("$FBINK" -q -e 2>/dev/null)"
     FB_W=${viewWidth:-$screenWidth}
     FB_H=${viewHeight:-$screenHeight}
-    log "screen $ROTATION: ${screenWidth}x${screenHeight}, view ${FB_W}x${FB_H} at ${viewHoriOrigin:-0},${viewVertOrigin:-0}, glyph ${glyphWidth}x${glyphHeight}"
+    # Frames of the other orientation are scaled to fit (see show_frame).
+    FIT=0
+    if [ -n "$PNG_W" ]; then
+        png_wide=0; [ "$PNG_W" -gt "$PNG_H" ] && png_wide=1
+        fb_wide=0; [ "$FB_W" -gt "$FB_H" ] && fb_wide=1
+        [ "$png_wide" != "$fb_wide" ] && FIT=1
+    fi
+    log "screen $ROTATION: ${screenWidth}x${screenHeight}, view ${FB_W}x${FB_H} at ${viewHoriOrigin:-0},${viewVertOrigin:-0}, glyph ${glyphWidth}x${glyphHeight}, fit frames $FIT"
 }
 
-# Bar geometry for the current BAR_SIZE: one row of BAR_COLS cells:
-#   cell 0-2 " - ", cell 3-5 the level ("  5", " 47", "100", "OFF"), cell 6-7 " +", X in the last cell,
-#   the battery level before X (or on a second row if the screen is too narrow).
+# The bar has two rows:
+#   info row (font INFO_SIZE): " 14:05            85% " - the time on the left, the battery on the right.
+#   controls row (font BAR_SIZE), BAR_COLS cells: "- " (cells 0-1), the light level " 47"/"100"/"OFF" (2-4), " +" (5-6),
+#   FLIP (7 up to X; just "F" when there are only 2 cells, portrait), " X" (last 2 cells).
+#   Portrait (11 cells): "-  47 + F X"; landscape (16 cells): "-  47 +  FLIP  X".
 bar_geometry() {
+    INFO_H=$((glyphHeight * INFO_SIZE))
+    INFO_COLS=$((FB_W / (glyphWidth * INFO_SIZE)))
     CELL_W=$((glyphWidth * BAR_SIZE))
     CELL_H=$((glyphHeight * BAR_SIZE))
     BAR_COLS=$((FB_W / CELL_W))
@@ -259,19 +271,20 @@ bar_geometry() {
         bar_geometry
         return
     fi
-    # Hit areas are generous so a thumb can hit them: twice the bar height, - = cells 0-2, level = cells 3-5,
-    # + = cells 6-8, X = last 2 cells (checked first, so it wins where + and X meet on a narrow screen).
-    MINUS_X1=$((${viewHoriOrigin:-0} + 3 * CELL_W))
-    LEVEL_X1=$((${viewHoriOrigin:-0} + 6 * CELL_W))
-    PLUS_X1=$((${viewHoriOrigin:-0} + 9 * CELL_W))
+    # Hit areas reach down one more controls row, so a thumb can hit them; the info row counts as the control below
+    # it. X is checked first.
+    MINUS_X1=$((${viewHoriOrigin:-0} + 2 * CELL_W))
+    LEVEL_X1=$((${viewHoriOrigin:-0} + 5 * CELL_W))
+    PLUS_X1=$((${viewHoriOrigin:-0} + 7 * CELL_W))
     HIT_X0=$((${viewHoriOrigin:-0} + (BAR_COLS - 2) * CELL_W))
-    HIT_Y1=$((${viewVertOrigin:-0} + 2 * CELL_H))
+    HIT_Y1=$((${viewVertOrigin:-0} + INFO_H + 2 * CELL_H))
     # Outside the bar: left quarter = previous frame, right quarter = next frame, the middle half = bar.
     NAV_X0=$((${viewHoriOrigin:-0} + FB_W / 4))
     NAV_X1=$((${viewHoriOrigin:-0} + FB_W * 3 / 4))
 }
 
 draw_bar() {
+    draw_info
     if ! bar_text; then
         log "bar with size $BAR_SIZE failed, trying 4"
         BAR_SIZE=4
@@ -280,22 +293,30 @@ draw_bar() {
     fi
 }
 
+# The info row: time and battery, read fresh each time.
+draw_info() {
+    battery_read
+    right=
+    [ -n "$BAT_PCT" ] && right="${BAT_PCT}%"
+    [ "$BAT_STATUS" = Charging ] && right="charging $right"
+    now=$(date +%H:%M)
+    pad=$((INFO_COLS - 2 - ${#now} - ${#right}))
+    [ "$pad" -lt 1 ] && pad=1
+    "$FBINK" -q -W DU -y 0 -x 0 -S "$INFO_SIZE" -C WHITE -B BLACK " ${now}$(printf "%${pad}s" "")${right} "
+}
+
+# The controls row, right below the info row.
 bar_text() {
     if [ "$FL_MODE" = none ]; then lvl="---"
     elif [ "${FL_LEVEL:-0}" -eq 0 ]; then lvl="OFF"
     else lvl=$(printf "%3d" $((FL_LEVEL * 100 / FL_MAX)))
     fi
-    battery_read
-    bat=
-    [ -n "$BAT_PCT" ] && bat=$(printf "%4s" "${BAT_PCT}%")
-    # The battery goes between + and X when the row has room (16 cells, landscape), else on a second row, which is
-    # still inside the bar's hit area (two rows high).
-    if [ -n "$bat" ] && [ "$BAR_COLS" -ge 16 ]; then right="$bat  X"; else right="X"; fi
-    spaces=$(printf "%$((BAR_COLS - 8 - ${#right}))s" "")
-    "$FBINK" -q -W DU -y 0 -x 0 -S "$BAR_SIZE" -C WHITE -B BLACK " - ${lvl} +${spaces}${right}" || return
-    if [ -n "$bat" ] && [ "$BAR_COLS" -lt 16 ]; then
-        "$FBINK" -q -W DU -y 1 -x 0 -S "$BAR_SIZE" -C WHITE -B BLACK "$(printf "%-${BAR_COLS}s" " BAT $bat")"
-    fi
+    n=$((BAR_COLS - 9))     # cells for FLIP
+    if [ "$n" -ge 5 ]; then label=FLIP; else label=F; fi
+    lpad=$(((n - ${#label} + 1) / 2))
+    flip_txt=$(printf "%${lpad}s%s%$((n - ${#label} - lpad))s" "" "$label" "")
+    # "--": the text starts with "-", which fbink would otherwise take for options (and draw nothing).
+    "$FBINK" -q -W DU -y 0 -Y "$INFO_H" -x 0 -S "$BAR_SIZE" -C WHITE -B BLACK -- "- ${lvl} +${flip_txt} X"
 }
 
 # After a bar cell was used: show the new level and keep the bar while it's being used.
@@ -310,13 +331,39 @@ hide_bar() {
     NEXT_AT=$(($(date +%s) + INTERVAL))
 }
 
-# show_frame FILE FLASH(0|1)
+# show_frame FILE FLASH(0|1). When the frames don't have the screen's orientation (after FLIP), they are scaled to fit,
+# centred on a cleared screen. With CLOCK_UPDATE=minute the info row stays on top of every frame.
 show_frame() {
-    if [ "$2" = 1 ]; then
-        "$FBINK" -q -f -W GC16 -a -g file="$1"
-    else
-        "$FBINK" -q -W GC16 -a -g file="$1"
+    img="file=$1"
+    opts="-q -W GC16 -a"
+    [ "$2" = 1 ] && opts="$opts -f"
+    if [ "$FIT" = 1 ]; then
+        img="$img,w=-2,h=-2,halign=CENTER,valign=CENTER"
+        opts="$opts -c"
     fi
+    "$FBINK" $opts -g "$img"
+    [ "$CLOCK_UPDATE" = minute ] && draw_info
+}
+
+# Switches between portrait (UR) and landscape (LANDSCAPE_ROT), then shows the frame and the bar again.
+# The touch mapping depends on the rotation, so the input watchers are restarted.
+flip() {
+    case "$ROTATION" in
+        UR | UD) ROTATION=$LANDSCAPE_ROT ;;
+        *) ROTATION=UR ;;
+    esac
+    stop_watchers
+    exec 4<&-
+    fb_setup
+    BAR_SIZE=$BAR_SIZE_CFG
+    bar_geometry
+    start_watchers || { log "flip: cannot restart the input watchers"; exit 1; }
+    show_frame "$CUR" 1
+    draw_bar
+    STATE=bar
+    BAR_SHOWN=$(date +%s)
+    BAR_UNTIL=$((BAR_SHOWN + BAR_SECONDS))
+    NEXT_AT=$((BAR_SHOWN + INTERVAL))
 }
 
 # show_step 1|-1: the next or previous frame (wrapping around). Every FLASH_EVERY-th frame shown, by timer or by tap,
@@ -441,7 +488,13 @@ read_timeout_works || { log "read -t doesn't work in this sh, not starting"; rm 
 find_input_devices
 [ -r "$TOUCH_DEV" ] && [ -r "$KEY_DEV" ] || { log "cannot read $TOUCH_DEV / $KEY_DEV, not starting"; rm -f "$PIDFILE" "$FRAME_LIST" "$FIFO"; exit 1; }
 
+# FLIP switches between UR and this landscape rotation (the configured one, if it is a landscape one).
+case "$ROTATION" in CW | CCW) LANDSCAPE_ROT=$ROTATION ;; *) LANDSCAPE_ROT=CW ;; esac
+BAR_SIZE_CFG=$BAR_SIZE
+
 # Landscape frames need a landscape framebuffer; portrait frames (the old render default) are shown as before.
+PNG_W=
+PNG_H=
 if png_size "$(sed -n 1p "$FRAME_LIST")" && [ "$PNG_H" -gt "$PNG_W" ] && [ "$ROTATION" != UR ]; then
     log "frames are portrait (${PNG_W}x${PNG_H}); using ROTATION=UR. Re-render with --rotate 0 for landscape."
     ROTATION=UR
@@ -487,10 +540,17 @@ start_watchers || exit 1
 next_frame
 NEXT_AT=$(($(date +%s) + INTERVAL))
 BAT_NEXT=$(($(date +%s) + BATTERY_CHECK))
+NOW=$(date +%s)
+CLOCK_NEXT=$((NOW - NOW % 60 + 60))
 
 while :; do
     [ -f "$STOP" ] && break
     NOW=$(date +%s)
+    # On the full minute: refresh the info row if it is on screen (always with CLOCK_UPDATE=minute, else with the bar).
+    if [ "$NOW" -ge "$CLOCK_NEXT" ]; then
+        CLOCK_NEXT=$((NOW - NOW % 60 + 60))
+        { [ "$CLOCK_UPDATE" = minute ] || [ "$STATE" = bar ]; } && draw_info
+    fi
     if [ "$NOW" -ge "$BAT_NEXT" ]; then
         BAT_NEXT=$((NOW + BATTERY_CHECK))
         if battery_low; then
@@ -553,7 +613,8 @@ while :; do
                 step_frontlight 1
                 bar_used
             else
-                hide_bar                                  # tap on the empty part of the bar
+                log "bar: flip"
+                flip
             fi
             ;;
     esac
