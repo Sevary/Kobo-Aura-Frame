@@ -16,7 +16,8 @@ void painter_init(Painter *p, int vw, int vh, int margin_pct, int ink, double al
     canvas_init(&p->cv, vw + 2 * p->margin, vh, (double)vh / VH_UNITS);
     canvas_set_tone(&p->cv, ink, alpha);
     p->dirty = calloc(p->cv.w, 1);
-    p->live_every = 0.4;
+    p->live_every = 0.5;
+    p->redraw_every = 1.0;
 }
 
 void painter_free(Painter *p)
@@ -63,17 +64,52 @@ static void process_dirty(Painter *p, int lo, int hi)
 
 static Painter *current;
 
+// True if no chunk after ch in drawing order reaches into canvas columns [a, b): then ch simply goes on top there.
+static int on_top(const Painter *p, const Chunk *ch, int a, int b)
+{
+    int i = 0;
+    while (i < MEM.n && MEM.chunks[i] != ch)
+        i++;
+    for (i++; i < MEM.n; i++) {
+        int c0, c1;
+        if (canvas_chunk_cols(&p->cv, MEM.chunks[i], &c0, &c1) && c0 < b && c1 > a)
+            return 0;
+    }
+    return 1;
+}
+
 static void on_chunk(const Chunk *ch, const char *svg)
 {
     Painter *p = current;
     int a, b;
     if (!canvas_chunk_cols(&p->cv, ch, &a, &b))
         return;
-    memset(p->dirty + a, 1, b - a);
-    if (p->live_on) {           // show it now: its part of the view, with everything already there
-        process_dirty(p, p->margin, p->margin + p->vw);
-        live(p, 0);
+    int va = a > p->margin ? a : p->margin, vb = b < p->margin + p->vw ? b : p->margin + p->vw;
+    if (!p->live_on || va >= vb) {
+        memset(p->dirty + a, 1, b - a);
+        return;
     }
+    // Live, and in the view. Usually the new chunk lies in front of everything there and is just drawn over it;
+    // only one that goes behind something needs its columns redrawn, which happens at most every redraw_every seconds
+    // (redrawing for every chunk would cost the square of their number). The margins are drawn at the end.
+    if (on_top(p, ch, a, b)) {
+        canvas_set_clip(&p->cv, va, vb);
+        canvas_draw_chunk(&p->cv, ch);
+        p->live_pending = 1;
+        memset(p->dirty + a, 1, va - a);
+        memset(p->dirty + vb, 1, b - vb);
+    } else {
+        memset(p->dirty + a, 1, b - a);
+    }
+    // Redraw no sooner than 3 times the last redraw's duration after it: at most a quarter of the time goes into it.
+    double now = kobo_now();
+    if (now - p->redraw_last >= p->redraw_every) {
+        process_dirty(p, p->margin, p->margin + p->vw);
+        double t = kobo_now();
+        p->redraw_every = 3 * (t - now) > 1.0 ? 3 * (t - now) : 1.0;
+        p->redraw_last = t;
+    }
+    live(p, 0);
 }
 
 void painter_frame(Painter *p, double x, int live_on, int full)
@@ -92,6 +128,8 @@ void painter_frame(Painter *p, double x, int live_on, int full)
     }
     p->live_on = live_on;
     p->live_last = 0;
+    p->redraw_last = 0;
+    p->redraw_every = 1.0;
     // The view first, with what is already generated, so it shows up at once.
     process_dirty(p, p->margin, p->margin + p->vw);
     live(p, 1);

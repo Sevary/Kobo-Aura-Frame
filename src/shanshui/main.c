@@ -27,7 +27,7 @@ static int usage(void)
             "       shanshui trace [--seed S] [--frames N] [--step S] [--dump ID]\n"
             "                      print every chunk (tag, position, size, hash of its SVG) and every frame's\n"
             "                      chunk list, to compare with tools/reference.html; --dump prints chunk ID's SVG\n"
-            "       shanshui frame [--seed S] [--frames N] [--first I] [--step S] [--full] [LOOK] [--out DIR|file.pgm]\n"
+            "       shanshui frame [--seed S] [--frames N] [--first I] [--step S] [--full] [--live] [LOOK] [--out DIR|file.pgm]\n"
             "                      paint frames as serve does, with timings; --full: no incremental redraw\n"
             "       shanshui serve [--seed S] [--step S] [--dir D] [--keep K] [--ahead A] [--pid P] [LOOK]\n"
             "                      the generator behind run.sh: frames as D/NNNNNN-WxH.pgm, paced by D/want, D/view\n"
@@ -110,6 +110,7 @@ static int frame(int argc, char **argv)
     double step = strtod(opt(argc, argv, "--step", "25"), NULL);
     const char *out = opt(argc, argv, "--out", "frame.pgm");
     int full = opt(argc, argv, "--full", NULL) != NULL;
+    int live = opt(argc, argv, "--live", NULL) != NULL;     // draw full frames as serve draws them live
     Look l = look_of(argc, argv);
     size_t ol = strlen(out);
     int single = ol > 4 && strcmp(out + ol - 4, ".pgm") == 0;
@@ -121,7 +122,7 @@ static int frame(int argc, char **argv)
     for (int i = 0; i < first + frames; i++) {
         double x = floor(i * step + 0.5);
         double t0 = kobo_now();
-        painter_frame(&p, x, 0, full);
+        painter_frame(&p, x, live && (full || i == 0), full);
         double t1 = kobo_now();
         if (i >= first) {
             char path[512];
@@ -189,8 +190,8 @@ static void live_snapshot(Painter *p, void *ctx)
 // shanshui serve: the generator behind run.sh.
 //   Frame n (1, 2, ...) is the view at x = round((n - 1) * step), written as DIR/NNNNNN-WxH.pgm (through a temporary
 //   file and rename) as soon as n <= want + ahead. run.sh keeps the newest frame it has shown in DIR/want and the
-//   screen's size in DIR/view ("W H"). When the size changes (FLIP), the current frame is painted again at the new
-//   size. A full redraw (the first frame, a new size) is shown as it happens through DIR/live.pgm and DIR/live.seq.
+//   screen's size in DIR/view ("W H"). When the size changes (FLIP), the frames of the old size are deleted and the
+//   history starts again with frame want, painted at the new size. A full redraw (the first frame, a new size) is shown as it happens through DIR/live.pgm and DIR/live.seq.
 //   Frames older than keep + ahead are deleted. Exits when the viewer (--pid) is gone or DIR/stop appears.
 static int serve(int argc, char **argv)
 {
@@ -210,7 +211,7 @@ static int serve(int argc, char **argv)
     Painter p;
     memset(&p, 0, sizeof p);
     LiveCtx lc = { dir, 0 };
-    long sizes[4][2] = { { 0 } };     // the sizes frames were written in, to delete old ones of any size
+    long last = 0;                      // the newest frame written
     char path[512], tmp[512], stop[512];
     snprintf(stop, sizeof stop, "%s/stop", dir);
     long n = 1;
@@ -243,19 +244,19 @@ static int serve(int argc, char **argv)
         if (vw != p.vw || vh != p.vh) {
             if (p.vw)
                 printf("view %ldx%ld (was %dx%d): painting frame %ld again\n", vw, vh, p.vw, p.vh, want < 1 ? 1 : want);
+            // Frames of the old size are of no use any more: the history starts again with this frame.
+            for (long k = last - keep - ahead - 1; k <= last; k++) {
+                if (k < 1)
+                    continue;
+                snprintf(tmp, sizeof tmp, "%s/%06ld-%dx%d.pgm", dir, k, p.vw, p.vh);
+                unlink(tmp);
+            }
             painter_free(&p);
             painter_init(&p, (int)vw, (int)vh, l.margin, l.ink, l.alpha);
             p.live_cb = live_snapshot;
             p.live_ctx = &lc;
             n = want < 1 ? 1 : want;
             full = 1;
-            int k;
-            for (k = 0; k < 4 && sizes[k][0] && !(sizes[k][0] == vw && sizes[k][1] == vh); k++)
-                ;
-            if (k < 4 && !sizes[k][0]) {
-                sizes[k][0] = vw;
-                sizes[k][1] = vh;
-            }
         }
         double x = floor((n - 1) * step + 0.5);
         double t0 = kobo_now();
@@ -267,11 +268,10 @@ static int serve(int argc, char **argv)
             printf("cannot write %s, exiting\n", path);
             return 1;
         }
+        last = n;
         if (n > keep + ahead) {
-            for (int k = 0; k < 4 && sizes[k][0]; k++) {
-                snprintf(tmp, sizeof tmp, "%s/%06ld-%ldx%ld.pgm", dir, n - keep - ahead, sizes[k][0], sizes[k][1]);
-                unlink(tmp);
-            }
+            snprintf(tmp, sizeof tmp, "%s/%06ld-%dx%d.pgm", dir, n - keep - ahead, p.vw, p.vh);
+            unlink(tmp);
         }
         mem_prune(x - 3000);
         printf("frame %ld x %.0f %dx%d: %.1f s%s, %d chunks, %u KB\n", n, x, p.vw, p.vh, t1 - t0, full ? " (full)" : "",

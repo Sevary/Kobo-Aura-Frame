@@ -68,6 +68,12 @@ void canvas_clear_cols(Canvas *c, int a, int b)
     c->cx1 = b;
 }
 
+void canvas_set_clip(Canvas *c, int a, int b)
+{
+    c->cx0 = a < 0 ? 0 : a;
+    c->cx1 = b > c->w ? c->w : b;
+}
+
 void canvas_shift(Canvas *c, long dp)
 {
     c->p0 += dp;

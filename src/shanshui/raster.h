@@ -26,6 +26,8 @@ void canvas_free(Canvas *c);
 void canvas_set_tone(Canvas *c, int ink, double alpha);
 // Clears columns [a, b) to white and clips drawing to them.
 void canvas_clear_cols(Canvas *c, int a, int b);
+// Clips drawing to columns [a, b) without clearing them.
+void canvas_set_clip(Canvas *c, int a, int b);
 // Moves the window dp columns to the right (left if negative); the uncovered columns are white.
 void canvas_shift(Canvas *c, long dp);
 // Draws a chunk, clipped to the current clip columns.

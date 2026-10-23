@@ -378,8 +378,9 @@ show_frame() {
     [ "$CLOCK_UPDATE" = minute ] && draw_info
 }
 
-# Switches between portrait (UR) and landscape (LANDSCAPE_ROT), then shows the frame and the bar again.
-# The touch mapping depends on the rotation, so the input watchers are restarted.
+# Switches between portrait (UR) and landscape (LANDSCAPE_ROT). The touch mapping depends on the rotation, so the
+# input watchers are restarted. Like a fresh start: the screen is cleared, the generator throws away the frames of the
+# old size and paints the current frame again for this one, and the main loop shows it as it is drawn.
 flip() {
     case "$ROTATION" in
         UR | UD) to=$LANDSCAPE_ROT ;;
@@ -389,17 +390,19 @@ flip() {
     exec 4<&-
     ROTATION=$to
     fb_setup
+    # The history starts again with the frame on screen: frames after it were painted for the old size too.
+    TOP=$IDX
+    echo "$TOP" > "$GEN_DIR/want.tmp" && mv -f "$GEN_DIR/want.tmp" "$GEN_DIR/want"
+    rm -f "$GEN_DIR/live.seq"
+    LIVE_SEQ=
     write_view
     REDRAW=1        # until the generator has painted the current frame for this size
     BAR_SIZE=$BAR_SIZE_CFG
     bar_geometry
     start_watchers || { log "flip: cannot restart the input watchers"; exit 1; }
-    show_frame "$CUR" 1
-    draw_bar
-    STATE=bar
-    BAR_SHOWN=$(date +%s)
-    BAR_UNTIL=$((BAR_SHOWN + BAR_SECONDS))
-    NEXT_AT=$((BAR_SHOWN + INTERVAL))
+    "$FBINK" $FBV -q -c -W GC16
+    STATE=hidden
+    NEXT_AT=$(($(date +%s) + INTERVAL))
 }
 
 # ---- frames from the generator ----
@@ -437,23 +440,17 @@ write_view() {
     echo "$FB_W $FB_H" > "$GEN_DIR/view.tmp" && mv -f "$GEN_DIR/view.tmp" "$GEN_DIR/view"
 }
 
-# frame_file N [any]: sets F to frame N painted for this screen; with "any", one of another size will do (older frames
-# after a FLIP). Returns 1 if there is none.
+# frame_file N: sets F to frame N painted for this screen's size. Returns 1 if there is none.
 frame_file() {
     F=$(printf '%s/%06d-%sx%s.pgm' "$GEN_DIR" "$1" "$FB_W" "$FB_H")
-    [ -f "$F" ] && return 0
-    [ "$2" = any ] || return 1
-    for F in "$GEN_DIR"/$(printf %06d "$1")-*.pgm; do
-        [ -f "$F" ] && return 0
-    done
-    return 1
+    [ -f "$F" ]
 }
 
 # show_live [force]: the generator's drawing so far, if it changed (always with force). Non-flashing, so the picture
 # grows on screen without a refresh.
 show_live() {
     seq=
-    read -r seq < "$GEN_DIR/live.seq" 2> /dev/null
+    { read -r seq < "$GEN_DIR/live.seq"; } 2> /dev/null     # braces: a missing file is reported before 2> applies
     [ -n "$seq" ] || return 1
     [ "$1" != force ] && [ "$seq" = "$LIVE_SEQ" ] && return 1
     LIVE_SEQ=$seq
@@ -465,9 +462,10 @@ show_live() {
 show_step() {
     n=$((IDX + $1))
     [ "$n" -ge 1 ] || return 1
-    if [ "$n" -gt "$TOP" ]; then frame_file "$n" || return 1; else frame_file "$n" any || return 1; fi
+    frame_file "$n" || return 1
     IDX=$n
     CUR=$F
+    REDRAW=
     if [ "$IDX" -gt "$TOP" ]; then
         TOP=$IDX
         echo "$TOP" > "$GEN_DIR/want.tmp" && mv -f "$GEN_DIR/want.tmp" "$GEN_DIR/want"
@@ -665,7 +663,7 @@ while :; do
         if frame_file "$IDX"; then          # the current frame, painted for the new size
             CUR=$F
             REDRAW=
-            show_frame "$CUR" 1
+            show_frame "$CUR" 0
         else
             show_live
         fi

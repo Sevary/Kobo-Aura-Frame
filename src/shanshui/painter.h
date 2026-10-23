@@ -21,6 +21,7 @@ struct Painter {
     void (*live_cb)(Painter *p, void *ctx);
     void *live_ctx;
     double live_every, live_last;
+    double redraw_every, redraw_last;   // live: columns a new chunk must go behind are redrawn at most this often
     int live_on, live_pending;
 };
 
