@@ -12,3 +12,6 @@ selftest.txt
 frame.txt
 settings.ini
 pwrtest.csv
+render.txt
+.adds/Primitive/images/*
+!.adds/Primitive/images/PUT_IMAGES_HERE
