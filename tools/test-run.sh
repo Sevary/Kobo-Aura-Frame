@@ -178,10 +178,9 @@ eq "and says why" "$EXIT_MSG" "No portrait images in .adds/Primitive/images. Ret
 : > "$IMAGES"
 eq "no images at all" "$(image_count Landscape)" 0
 
-# ---- triangles: crops without a flash, every FLASH_EVERY-th and the last one in full with a flash, then keep
+# ---- triangles: every one, the last one too, only as its box without a flash; then keep
 FBV=
 CLOCK=Off
-FLASH_EVERY=2
 IMG_COUNT=3
 KEEP_S=600
 K=0
@@ -203,14 +202,14 @@ eq "waiting for it" "$WAITING/$K" 1/1
 echo x > "$GEN_DIR/0002.pgm"
 echo x > "$GEN_DIR/0002-0-0.pgm"
 next_triangle
-eq "triangle 2: the whole screen with a flash" "$(cat "$T/fbink")" "fbink -q -W GC16 -a -f -g file=$GEN_DIR/0002.pgm"
+eq "triangle 2: only its box" "$(cat "$T/fbink")" "fbink -q -W GL16 -a -g file=$GEN_DIR/0002-0-0.pgm,x=0,y=0"
 eq "triangle 2: no longer waiting" "$WAITING" ""
 echo x > "$GEN_DIR/0003.pgm"
 echo x > "$GEN_DIR/0003-5-6.pgm"
 : > "$T/fbink"
 before=$(date +%s)
 next_triangle
-eq "last triangle: with a flash" "$(cat "$T/fbink")" "fbink -q -W GC16 -a -f -g file=$GEN_DIR/0003.pgm"
+eq "last triangle: only its box too, no full refresh" "$(cat "$T/fbink")" "fbink -q -W GL16 -a -g file=$GEN_DIR/0003-5-6.pgm,x=5,y=6"
 eq "then the keep phase" "$PHASE" keep
 ok "kept for KEEP_S" '[ $((KEEP_UNTIL - before)) -ge 600 ] && [ $((KEEP_UNTIL - before)) -le 601 ]'
 eq "triangles counted" "$TOTAL" 3

@@ -652,7 +652,7 @@ menu_tap() {
     case "$ROW_ITEM" in
         next)
             log "menu: next image"
-            "$FBINK" $FBV -q -c -W GC16
+            "$FBINK" $FBV -q -k -W DU -B WHITE     # quickly white; the background brings the full refresh
             STATE=hidden
             next_image || EXIT_NOW=1
             return
@@ -710,7 +710,7 @@ flip() {
     BAR_SIZE=$BAR_SIZE_CFG
     bar_geometry
     start_watchers || { log "flip: cannot restart the input watchers"; exit 1; }
-    "$FBINK" $FBV -q -c -W GC16
+    "$FBINK" $FBV -q -k -W DU -B WHITE         # quickly white; the background brings the full refresh
     STATE=hidden
     save_settings
     next_image
@@ -835,20 +835,23 @@ crop_file() {
     [ -f "$F" ]
 }
 
-# The image's background (step 0), with a flashing refresh: it replaces the previous picture.
+# The image's background (step 0), with a full flashing refresh of the whole screen (-c clears all of it first, also
+# what the picture doesn't cover: the rows and columns past FB_W x FB_H), so nothing of the previous picture or of
+# Nickel's screen is left.
 show_background() {
     [ -f "$GEN_DIR/0000.pgm" ] || return 1
     K=0
     CUR="$GEN_DIR/0000.pgm"
     FAILS=0
-    show_frame "$CUR" 1
+    "$FBINK" $FBV -q -W GC16 -a -c -f -g "file=$CUR"
+    draw_clock
     write_shown
     next_update_at
     log "background shown"
 }
 
-# The next triangle: only its box, without a flash. Every FLASH_EVERY triangles and after the last one the whole
-# screen with a flashing refresh instead, against ghosting. After the last one the image is kept for KEEP_IMAGE.
+# The next triangle: only its box, a partial update without a flash; the picture is never refreshed as a whole while
+# it is drawn (the next image's background clears any ghosting). After the last one the image is kept for KEEP_IMAGE.
 # Returns 1 if the generator isn't done with it yet (the main loop tries again on its "F" event or the next second).
 next_triangle() {
     k=$((K + 1))
@@ -860,15 +863,11 @@ next_triangle() {
     WAITING=
     K=$k
     CUR="$GEN_DIR/$(printf %04d "$K").pgm"
-    if [ "$K" -ge "$IMG_COUNT" ] || { [ "$FLASH_EVERY" -gt 0 ] && [ $((K % FLASH_EVERY)) -eq 0 ]; }; then
-        show_frame "$CUR" 1
-    else
-        xy=${F##*/}
-        xy=${xy%.pgm}
-        xy=${xy#*-}
-        "$FBINK" $FBV -q -W GL16 -a -g "file=$F,x=${xy%-*},y=${xy#*-}"
-        draw_clock
-    fi
+    xy=${F##*/}
+    xy=${xy%.pgm}
+    xy=${xy#*-}
+    "$FBINK" $FBV -q -W GL16 -a -g "file=$F,x=${xy%-*},y=${xy#*-}"
+    draw_clock
     rm -f "$F"
     write_shown
     TOTAL=$((TOTAL + 1))
@@ -1181,8 +1180,7 @@ fb_setup
 bar_geometry
 start_watchers || exit 1
 
-# Nickel's last screen to white, quickly and without a flash. The drawing covers only FB_W x FB_H: in landscape (CW,
-# drawn with -V) the 10 columns past it kept Nickel's screen.
+# Nickel's last screen to white, quickly and without a flash, until the background brings the full refresh.
 "$FBINK" $FBV -q -k -W DU -B WHITE
 next_image random || exit 1
 NOW=$(date +%s)

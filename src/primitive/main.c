@@ -322,7 +322,7 @@ static int serve(int argc, char **argv)
             printf("all %d triangles shown, exiting\n", count);
             break;
         }
-        kobo_sleep_ms(500);
+        kobo_sleep_ms(100);     // "fast" waits for this: a triangle takes about 0.3 s on the Kobo
     }
     free(boxes);
     picture_close(&p);

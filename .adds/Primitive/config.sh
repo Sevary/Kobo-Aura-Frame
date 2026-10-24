@@ -15,8 +15,8 @@
 # wide), landscape mode only landscape ones; square ones in both. Each start begins at a random image, Next and the
 # end of KEEP_IMAGE go on in alphabetical order.
 
-# Drawing
-: "${FLASH_EVERY:=40}"     # full flashing refresh every N triangles (and after the last one), against ghosting
+# Drawing: each new image starts with one full flashing refresh (its background); its triangles are then only added
+# as partial updates of their boxes, never with a full refresh.
 : "${BAR_SECONDS:=10}"     # how long the control bar stays after a tap
 
 # Generator (bin/primitive serve): how hard it searches for each triangle (fogleman/primitive's -r, n, age, m, -a).

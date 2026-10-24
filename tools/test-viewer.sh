@@ -93,7 +93,7 @@ wait_log() {    # wait_log PATTERN SECONDS [COUNT]: until the log has COUNT (1) 
 # Taps in screen pixels (run.sh's touch mapping is bypassed).
 tap() { echo "T $1 $2 0 0" > "$FIFO"; sleep 1.5; }
 PATH="$T/stubs:$PATH" BASE="$B" TOUCH_DEV="$T/touchdev" KEY_DEV="$T/keydev" \
-    TRI_TIME=fast TRIANGLES=30 KEEP_IMAGE=15s RUNS=1 CANDIDATES=200 AGE=50 WORK_SIZE=128 FLASH_EVERY=10 \
+    TRI_TIME=fast TRIANGLES=30 KEEP_IMAGE=15s RUNS=1 CANDIDATES=200 AGE=50 WORK_SIZE=128 \
     bash "$B/run.sh" log &
 RUN=$!
 step "start: images scanned, a random portrait image, its background, triangles"
@@ -135,9 +135,11 @@ wait_log "finished after [0-9]+ triangles" 30
 wait $RUN
 step "screen updates"
 crops=$(grep -c -- '-W GL16 -a -g file=/tmp/primitive/[0-9]*-[0-9]*-[0-9]*.pgm,x=[0-9]*,y=[0-9]*$' "$T/fbink.log")
-flashes=$(grep -c -- ' -f -g file=/tmp/primitive/[0-9]*.pgm$' "$T/fbink.log")
-echo "   $crops triangle boxes without a flash, $flashes whole screens with a flash"
-[ "$crops" -ge 30 ] && [ "$flashes" -ge 5 ] || { echo "   FAIL: too few"; fails=$((fails + 1)); }
+flashes=$(grep -c -- ' -f -g file=/tmp/primitive/0000.pgm$' "$T/fbink.log")
+others=$(grep -- ' -f ' "$T/fbink.log" | grep -c -v -- ' -f -g file=/tmp/primitive/0000.pgm$')
+echo "   $crops triangle boxes without a flash, $flashes backgrounds with a flash, $others other flashes"
+# Every image starts with one flash (start, after the keep, Next, Flip); its triangles never flash.
+[ "$crops" -ge 30 ] && [ "$flashes" -eq 4 ] && [ "$others" -eq 0 ] || { echo "   FAIL: screen updates"; fails=$((fails + 1)); }
 grep -a -E "cannot|error" "$LOG" | head -3
 for f in /tmp/primitive /tmp/primitive.fifo /tmp/primitive.pid /tmp/primitive.images; do
     [ -e "$f" ] && { echo "   FAIL: $f left behind"; fails=$((fails + 1)); }
