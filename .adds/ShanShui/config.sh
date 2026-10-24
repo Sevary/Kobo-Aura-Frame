@@ -49,12 +49,13 @@
 : "${LIGHT_STEP:=10}"      # how much the - and + cells change the frontlight (0-100)
 
 # Power-saving (POWER_SAVE=On): the Kobo sleeps (suspend to RAM) between updates, woken by the RTC alarm, the power
-# button or the light button (taps don't wake it). Woken by a button it stays awake AWAKE_SECONDS after the last of:
+# button (not by the light button or taps: the Aura's keypad driver only wakes on the power key; the light button
+# works while it is awake and then also turns the light on). Woken by the power button it stays awake AWAKE_SECONDS after the last of:
 # a tap or button, the bar or menu closing, a drawing finishing; woken by the alarm it sleeps again once the update is
 # on screen, with the light off.
 : "${AWAKE_SECONDS:=20}"
 : "${POWER_HOLD_MS:=2000}" # holding the power button this long leaves the viewer; a short press shows the bar
-: "${CLOCK_DIM:=GRAY3}"    # the clock's colour while the Kobo sleeps or updates on its own (GRAY3: about 80 % black)
+: "${CLOCK_DIM:=GRAY6}"    # the clock's colour while the Kobo sleeps or updates on its own (GRAY6: about 60 % black)
 : "${KEEP_WIFI:=0}"        # 1: keep Wi-Fi on while power-saving (for SSH tests; SSH doesn't answer while it sleeps)
 
 # Frontlight directory under /sys/class/backlight (empty = first one found; "run.sh probe" lists them).

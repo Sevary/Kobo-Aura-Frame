@@ -760,6 +760,7 @@ start_generator() {
     GEN_SEED=$seed
     write_list
     write_look
+    write_view      # before serve starts: without a view it would paint the default (portrait) size first
     log "generator: seed $seed, step $STEP, hold step $HOLD_STEP, keep $KEEP, ahead $AHEAD, margin $MARGIN%, ink $INK, alpha $INK_ALPHA"
     gen_out=/dev/null
     [ -n "$LOG_ON" ] && gen_out=$LOG
@@ -971,14 +972,13 @@ new_seed() {
     FLIPS=1
     "$FBINK" $FBV -q -c -W GC16
     start_generator "$seed" || { log "new landscape: cannot create $GEN_DIR"; exit 1; }
-    write_view
     STATE=hidden
     next_frame
 }
 
 # ---- power-saving (POWER_SAVE=On) ----
-# Between updates the Kobo sleeps (suspend to RAM) until the RTC alarm for the next update, the power button or the
-# light button. ACTIVE=1: woken by the user (or just started); the light is at the user's level (FL_ACTIVE) and the
+# Between updates the Kobo sleeps (suspend to RAM) until the RTC alarm for the next update or the power button (the
+# Aura's keypad driver doesn't wake on the light button, nor do taps). ACTIVE=1: woken by the user (or just started); the light is at the user's level (FL_ACTIVE) and the
 # clock black; it stays awake until AWAKE_SECONDS after the last of: a tap or button, the bar or menu closing, a drawing
 # finishing (busy keeps pushing AWAKE_UNTIL). ACTIVE=0: woken by the alarm; the light stays off, the clock is grey
 # (CLOCK_DIM), and it sleeps again as soon as the update is on screen.
@@ -1048,8 +1048,8 @@ go_sleep() {
         log "woke up by the alarm"
         return
     fi
-    # Woken early: a button. The bar comes at once; which button decides the light, so the events that follow do it
-    # (power: the user's level, light button: on; see the main loop), or WAKE_BY after 3 s without one.
+    # Woken early: the power button. The bar comes at once; the light follows with the button's own event (a touch or
+    # the light button may come first and decide instead; see the main loop), or WAKE_BY after 3 s without one.
     log "woke up early"
     WAKE_BY=$((NOW + 3))
     AWAKE_UNTIL=$((NOW + AWAKE_SECONDS))
@@ -1232,12 +1232,13 @@ start_watchdog
 log_procs "before stopping Nickel"
 LIVE_SEQ=
 REDRAW=
-start_generator || { log "cannot create $GEN_DIR, not starting"; exit 1; }    # paints while Nickel shuts down
 "$FBINK" -q -W DU -y 1 -m "Starting Shan Shui..."
 nickel_stop || { "$FBINK" -q -W DU -y 1 -m "Shan Shui: Nickel did not exit, not starting"; exit 1; }
 NICKEL_STOPPED=1
 fb_setup
-write_view
+# Only now, with the screen's size known: started earlier, it painted the first frame at the default (portrait) size,
+# which left the right side white in landscape until it was painted again.
+start_generator || { log "cannot create $GEN_DIR"; exit 1; }
 bar_geometry
 start_watchers || exit 1
 
