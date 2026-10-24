@@ -3,7 +3,7 @@
 # Timing
 : "${INTERVAL:=60}"        # seconds per frame
 : "${FLASH_EVERY:=10}"     # full flashing refresh every N frames, against ghosting
-: "${MAX_FRAMES:=120}"     # 120 frames x 20 s = 40 minutes, then back to Nickel; 0 = endless
+: "${MAX_FRAMES:=120}"     # timer frames (MAX_FRAMES x INTERVAL seconds), then back to Nickel; 0 = endless
 : "${BAR_SECONDS:=10}"     # how long the control bar stays after a tap
 
 # Generator (bin/shanshui serve). SEED empty = a new landscape on every start (the time); set it to repeat one.
