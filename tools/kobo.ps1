@@ -1,14 +1,15 @@
 # Remote control of the Kobo Aura over Wi-Fi with SSH (key only; port 2222 from .adds/nm/ssh.ini: tap "SSH on" in NickelMenu after each reboot).
 #
 #   kobo.ps1 run "<command>"                  run a shell command, print its output
-#   kobo.ps1 deploy [-Frames]                 copy .adds/<App> (without frames unless -Frames) and .adds/nm/<App>.ini
+#   kobo.ps1 deploy [-Frames]                 copy .adds/<App> (without frames unless -Frames, never log.txt or
+#                                             settings.ini, so the settings made on the Kobo stay) and .adds/nm/<App>.ini
 #   kobo.ps1 log [-Lines 40]                  tail /mnt/onboard/.adds/<App>/log.txt
 #   kobo.ps1 start [log] [MAX_FRAMES]         start the viewer detached (default: with log)
 #   kobo.ps1 stop                             ask the viewer to exit (run.sh stop)
 #   kobo.ps1 shot [-Out file.png]             screenshot of the framebuffer
 #   kobo.ps1 tap X Y [-Rot CW]                tap at screen pixel X,Y (in the given rotation: UR, CW, UD, CCW)
 #   kobo.ps1 hold X Y SECONDS [-Rot CW]       touch at X,Y, keep the finger there for SECONDS, then lift
-#   kobo.ps1 key power|light                  press the power or light button
+#   kobo.ps1 key power|light [MS]             press the power or light button (held about MS milliseconds)
 #   kobo.ps1 ping                             check that the Kobo answers on port 23
 #
 # -App picks the app for deploy, log, start and stop: landscape (default) or ShanShui.
@@ -105,7 +106,7 @@ switch ($Cmd) {
         try {
             $args = @('-cf', $tar)
             if (-not $Frames) { $args += @('--exclude', "$App/frames") }
-            $args += @('--exclude', "$App/log.txt", $App, "nm/$App.ini")
+            $args += @('--exclude', "$App/log.txt", '--exclude', "$App/settings.ini", $App, "nm/$App.ini")
             & "$env:SystemRoot\System32\tar.exe" @args
             if ($LASTEXITCODE) { throw 'tar failed' }
         } finally { Pop-Location }
@@ -172,7 +173,14 @@ switch ($Cmd) {
     }
     'key' {
         $code = switch ($Rest[0]) { 'power' { 116 } 'light' { 90 } default { throw 'key power|light' } }
-        Send-Events '/dev/input/event0' @(@(1, $code, 1), @(0, 0, 0), @(1, $code, 0), @(0, 0, 0))
+        if ($Rest.Count -gt 1) {
+            # held for about MS (plus the SSH round trip): press, wait, release
+            Send-Events '/dev/input/event0' @(@(1, $code, 1), @(0, 0, 0))
+            Start-Sleep -Milliseconds ([int]$Rest[1])
+            Send-Events '/dev/input/event0' @(@(1, $code, 0), @(0, 0, 0))
+        } else {
+            Send-Events '/dev/input/event0' @(@(1, $code, 1), @(0, 0, 0), @(1, $code, 0), @(0, 0, 0))
+        }
         "key $($Rest[0]) sent"
     }
     default { Get-Content $PSCommandPath -TotalCount 15 | Select-Object -Skip 1 | ForEach-Object { $_ -replace '^# ?', '' } }

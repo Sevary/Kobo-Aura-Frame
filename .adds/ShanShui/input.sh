@@ -3,7 +3,8 @@
 #   input.sh touch <device> <outfile>   writes "D fbx fby rawx rawy" when a finger touches (TAP_ON=lift), and
 #                                       "T fbx fby rawx rawy" for every tap (framebuffer pixels), when the finger
 #                                       is lifted (TAP_ON=lift) or when it first touches (TAP_ON=down, split by TAP_GAP_MS)
-#   input.sh keys  <device> <outfile>   writes "P" when the power button is pressed, "L" when the light button is released
+#   input.sh keys  <device> <outfile>   writes "P <ms>" when the power button is released (ms: how long it was held),
+#                                       "L" when the light button is released
 # Without od it can't decode events, so it writes "T -1 -1 -1 -1" / "P" for any activity, at most once per second.
 # Settings come from the environment (see config.sh). INPUT_ONESHOT=1 decodes the whole device/file once and exits (for tests).
 
@@ -114,13 +115,25 @@ decode_touch_down() {
     done < "$TMP"
 }
 
+power_down=
 decode_keys() {
     while read -r b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15; do
         [ -n "$b15" ] || continue
         # EV_KEY (1) only
         [ "$b8" -eq 1 ] && [ "$b9" -eq 0 ] && [ "$b11" -eq 0 ] || continue
-        if [ "$b10" -eq 116 ] && [ "$b12" -eq 1 ]; then
-            echo "P" >&5    # KEY_POWER pressed
+        if [ "$b10" -eq 116 ] && [ "$b12" -ne 2 ]; then
+            # KEY_POWER: "P <ms held>" when released, from the events' own times (seconds reduced to fit 32 bits). A
+            # release without a press (the press woke the device from suspend) counts as a short press.
+            ms=$((((b0 + b1 * 256 + b2 * 65536 + b3 * 16777216) % 100000) * 1000 + (b4 + b5 * 256 + b6 * 65536 + b7 * 16777216) / 1000))
+            if [ "$b12" -eq 1 ]; then
+                power_down=$ms
+            else
+                held=0
+                [ -n "$power_down" ] && held=$((ms - power_down))
+                [ "$held" -lt 0 ] && held=0
+                echo "P $held" >&5
+                power_down=
+            fi
         elif [ "$b10" -eq 90 ] && [ "$b12" -eq 0 ]; then
             echo "L" >&5    # the Aura's light button, released (the same key KOReader maps to "Light")
         fi

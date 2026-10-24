@@ -5,13 +5,14 @@
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include "js.h"
 #include "plan.h"
 #include "painter.h"
 #include "sys/kobo.h"
 
-#define SHANSHUI_VERSION "0.4"
+#define SHANSHUI_VERSION "0.5"
 
 int selftest(int argc, char **argv, const char *banner);
 
@@ -31,10 +32,11 @@ static int usage(void)
             "                      paint frames as serve does, with timings; --full: no incremental redraw\n"
             "       shanshui serve [--seed S] [--dir D] [--pid P] [LOOK]\n"
             "                      the generator behind run.sh: paints the positions listed in D/frames as\n"
-            "                      D/XXXXXXX-WxH.pgm, at the size in D/view\n"
+            "                      D/XXXXXXX-WxH.pgm, at the size in D/view and the opacity factor in D/look\n"
             "       LOOK: --width W --height H (default 758 1014, portrait) --margin PCT (20) --ink GREY (0 = black\n"
             "             ink, 100 = the browser's grey) --alpha F (1.5, opacity factor)\n"
             "       shanshui mathcheck [N]   hashes of N libm results, to compare with the browser's\n"
+            "       shanshui alarm [EPOCH|off]   set or clear the RTC wake-up alarm; prints the RTC time and the alarm\n"
             "       shanshui version\n");
     return 2;
 }
@@ -156,6 +158,20 @@ static int read_nums(const char *dir, const char *name, long *a, long *b)
     return n;
 }
 
+// A positive number from DIR/name into *v; *v stays as it is if the file is missing or doesn't hold one.
+static void read_double(const char *dir, const char *name, double *v)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    double d;
+    if (fscanf(f, "%lf", &d) == 1 && d > 0)
+        *v = d;
+    fclose(f);
+}
+
 // Writes text to DIR/name through a temporary file and rename, so readers never see half of it.
 static void put_file(const char *dir, const char *name, const char *text)
 {
@@ -192,7 +208,7 @@ static void live_snapshot(Painter *p, void *ctx)
 //   run.sh keeps the positions it wants on hand in DIR/frames: landscape x values (whole units), most urgent first
 //   (the next frames, then the ones kept for going back). The generator paints each missing one as
 //   DIR/XXXXXXX-WxH.pgm (through a temporary file and rename), at the screen size in DIR/view ("W H"), and deletes its
-//   frames that are no longer listed. A new size (FLIP) throws all frames away. A full redraw (the first frame, a new
+//   frames that are no longer listed. A new size (FLIP) or a new opacity factor in DIR/look throws all frames away. A full redraw (the first frame, a new
 //   size) is shown as it happens through DIR/live.pgm and DIR/live.seq. Exits when the viewer (--pid) is gone or
 //   DIR/stop appears.
 enum { MAX_LIST = 64 };
@@ -231,6 +247,7 @@ static int serve(int argc, char **argv)
     Painter p;
     memset(&p, 0, sizeof p);
     LiveCtx lc = { dir, 0 };
+    double alpha = l.alpha, painted_alpha = 0;
     long have[MAX_LIST * 2];            // positions painted at the current size, files on disk
     int nhave = 0;
     char path[512], tmp[512], stop[512];
@@ -251,6 +268,7 @@ static int serve(int argc, char **argv)
             vw = l.width;
             vh = l.height;
         }
+        read_double(dir, "look", &alpha);
         long list[MAX_LIST];
         int nlist = read_list(dir, list);
         if (nlist < 0) {        // nothing asked for yet: the first frame
@@ -258,16 +276,19 @@ static int serve(int argc, char **argv)
             nlist = 1;
         }
         int full = 0;
-        if (vw != p.vw || vh != p.vh) {
-            if (p.vw)
+        if (vw != p.vw || vh != p.vh || alpha != painted_alpha) {
+            if (p.vw && (vw != p.vw || vh != p.vh))
                 printf("view %ldx%ld (was %dx%d): painting again\n", vw, vh, p.vw, p.vh);
+            else if (p.vw)
+                printf("alpha %g (was %g): painting again\n", alpha, painted_alpha);
             for (int i = 0; i < nhave; i++) {
                 frame_name(path, sizeof path, dir, have[i], p.vw, p.vh);
                 unlink(path);
             }
             nhave = 0;
             painter_free(&p);
-            painter_init(&p, (int)vw, (int)vh, l.margin, l.ink, l.alpha);
+            painter_init(&p, (int)vw, (int)vh, l.margin, l.ink, alpha);
+            painted_alpha = alpha;
             p.live_cb = live_snapshot;
             p.live_ctx = &lc;
             full = 1;
@@ -348,6 +369,72 @@ static int mathcheck(int argc, char **argv)
     return 0;
 }
 
+// shanshui alarm [EPOCH|off]: sets the RTC wake-up alarm to EPOCH (seconds since 1970, UTC) or clears it, through
+// the /dev/rtc0 ioctl as KOReader does (the Aura's pmic_rtc has no sysfs wakealarm), then prints the RTC's time and
+// alarm. The RTC keeps UTC.
+struct kobo_rtc_time {
+    int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
+};
+struct kobo_rtc_wkalrm {
+    unsigned char enabled, pending;
+    struct kobo_rtc_time time;
+};
+enum {
+    KOBO_O_NONBLOCK = 04000,
+    KOBO_RTC_AIE_OFF = 0x7002,
+    KOBO_RTC_RD_TIME = 0x80247009,
+    KOBO_RTC_WKALM_SET = 0x4028700f,
+    KOBO_RTC_WKALM_RD = 0x80287010,
+};
+
+static int alarm_cmd(int argc, char **argv)
+{
+    long fd = ksys3(SYS_open, "/dev/rtc0", KOBO_O_NONBLOCK, 0);       // O_RDONLY is 0
+    if (fd < 0) {
+        printf("cannot open /dev/rtc0: error %ld\n", -fd);
+        return 1;
+    }
+    struct kobo_rtc_time now;
+    struct kobo_rtc_wkalrm w;
+    memset(&now, 0, sizeof now);
+    memset(&w, 0, sizeof w);
+    long r = ksys3(SYS_ioctl, fd, KOBO_RTC_RD_TIME, &now);
+    int rc = 0;
+    if (argc > 1) {
+        if (strcmp(argv[1], "off") == 0) {
+            w.time = now;           // a valid time, with the alarm disabled
+        } else {
+            time_t t = (time_t)atoll(argv[1]);
+            struct tm tm;
+            gmtime_r(&t, &tm);
+            w.enabled = 1;
+            w.time = (struct kobo_rtc_time){ tm.tm_sec, tm.tm_min, tm.tm_hour, tm.tm_mday, tm.tm_mon, tm.tm_year,
+                                             tm.tm_wday, tm.tm_yday, 0 };
+        }
+        long s = ksys3(SYS_ioctl, fd, KOBO_RTC_WKALM_SET, &w);
+        if (s != 0) {
+            printf("RTC_WKALM_SET failed: error %ld\n", -s);
+            rc = 1;
+        }
+        if (!w.enabled)             // pmic_rtc ignores enabled = 0 in RTC_WKALM_SET
+            ksys3(SYS_ioctl, fd, KOBO_RTC_AIE_OFF, 0);
+    }
+    if (r == 0)
+        printf("rtc %04d-%02d-%02d %02d:%02d:%02d UTC\n", now.tm_year + 1900, now.tm_mon + 1, now.tm_mday, now.tm_hour,
+               now.tm_min, now.tm_sec);
+    else
+        printf("RTC_RD_TIME failed: error %ld\n", -r);
+    memset(&w, 0, sizeof w);
+    r = ksys3(SYS_ioctl, fd, KOBO_RTC_WKALM_RD, &w);
+    if (r == 0)
+        printf("alarm %s%s %04d-%02d-%02d %02d:%02d:%02d UTC\n", w.enabled ? "on" : "off", w.pending ? " (pending)" : "",
+               w.time.tm_year + 1900, w.time.tm_mon + 1, w.time.tm_mday, w.time.tm_hour, w.time.tm_min, w.time.tm_sec);
+    else
+        printf("RTC_WKALM_RD failed: error %ld\n", -r);
+    ksys1(SYS_close, fd);
+    return rc;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
@@ -362,6 +449,8 @@ int main(int argc, char **argv)
         return serve(argc - 1, argv + 1);
     if (strcmp(argv[1], "mathcheck") == 0)
         return mathcheck(argc - 1, argv + 1);
+    if (strcmp(argv[1], "alarm") == 0)
+        return alarm_cmd(argc - 1, argv + 1);
     if (strcmp(argv[1], "version") == 0) {
         puts(banner);
         return 0;
