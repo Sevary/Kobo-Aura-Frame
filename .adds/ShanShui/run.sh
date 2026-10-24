@@ -427,12 +427,13 @@ clock_allowed() {
 
 # draw_clock: draws the clock if it is on: black, or CLOCK_DIM while power-saving lets the Kobo sleep (see
 # clock_color). Not while a landscape is being drawn (the first frame, New, Redraw, after FLIP or an opacity change):
-# it comes with the finished frame. Always returns 0.
+# it comes with the finished frame. draw_clock wait: returns when the screen update is done (fbink -w). Always
+# returns 0.
 draw_clock() {
     [ "$CLOCK" = On ] && clock_allowed || return 0
     [ -n "$REDRAW" ] && return 0
     [ -n "$WAITING" ] && [ "$X" -lt 0 ] && return 0
-    "$FBINK" $FBV -q -W DU -y 0 -x 0 -S "$INFO_SIZE" -C "$(clock_color)" -B WHITE " $(date +%H:%M) "
+    "$FBINK" $FBV -q ${1:+-w} -W DU -y 0 -x 0 -S "$INFO_SIZE" -C "$(clock_color)" -B WHITE " $(date +%H:%M) "
     return 0
 }
 
@@ -1031,11 +1032,14 @@ go_sleep() {
     fi
     ACTIVE=0
     [ "$FL_MODE" != none ] && [ "${FL_LEVEL:-0}" -gt 0 ] && set_frontlight 0
-    draw_clock
     if [ "$KEEP_WIFI" != 1 ] && [ -z "$WIFI_OFF" ]; then
         wifi_teardown
         WIFI_OFF=1
     fi
+    # The screen updates must be finished before suspend_until flags the subsystems for sleep, or the last ones are
+    # lost: the clock was missing after every sleep but the first (the first one had Wi-Fi's teardown in between).
+    draw_clock wait
+    msleep 1000
     t=$NEXT_AT
     [ "$TIMEOUT_S" -gt 0 ] && [ $((START + TIMEOUT_S)) -lt "$t" ] && t=$((START + TIMEOUT_S))
     [ $((t - NOW)) -gt 65000 ] && t=$((NOW + 65000))    # the Aura's RTC can't take alarms more than 18 h ahead

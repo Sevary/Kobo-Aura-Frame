@@ -131,6 +131,9 @@ decode_keys() {
                 held=0
                 [ -n "$power_down" ] && held=$((ms - power_down))
                 [ "$held" -lt 0 ] && held=0
+                # Longer than 10 s: a press whose release was lost (the Kobo went to sleep in between), paired with
+                # the release of the press that woke it. That one is a short press.
+                [ "$held" -gt 10000 ] && held=0
                 echo "P $held" >&5
                 power_down=
             fi
