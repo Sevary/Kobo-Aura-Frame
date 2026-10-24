@@ -1,0 +1,14 @@
+downloads
+*.jpg
+*.png
+log.txt
+*.zip
+*.tgz
+ssi-render
+Others
+*.pgm
+selftest.txt
+.claude
+frame.txt
+settings.ini
+pwrtest.csv
