@@ -253,8 +253,8 @@ CLOCK_NEXT=$((NOW + 10))
 can_sleep
 eq "with the clock: until the next minute" "$WAKE_AT" "$CLOCK_NEXT"
 CLOCK=Off
-NEXT_AT=$((NOW + 3))
-ok "not for less than 5 s" '! can_sleep'
+NEXT_AT=$((NOW + 5))
+ok "not for less than 6 s" '! can_sleep'
 NEXT_AT=$((NOW + 20))
 INTERVAL=0
 ok "fast: never while drawing" '! can_sleep'
@@ -269,6 +269,14 @@ PHASE=keep
 KEEP_UNTIL=$((NOW + 3600))
 ok "keep phase: sleep" 'can_sleep'
 eq "until the next image" "$WAKE_AT" "$KEEP_UNTIL"
+START=$NOW
+TIMEOUT_S=600
+can_sleep
+eq "until the timeout if it comes first" "$WAKE_AT" "$((NOW + 600))"
+TIMEOUT_S=0
+KEEP_UNTIL=$((NOW + 90000))
+can_sleep
+eq "at most 65000 s ahead" "$WAKE_AT" "$((NOW + 65000))"
 POWER_SAVE=Off
 ok "power-saving off: never" '! can_sleep'
 K=-1

@@ -940,7 +940,10 @@ can_sleep() {
         WAKE_AT=$KEEP_UNTIL
     fi
     [ "$CLOCK" = On ] && [ "$CLOCK_NEXT" -lt "$WAKE_AT" ] && WAKE_AT=$CLOCK_NEXT
-    [ $((WAKE_AT - NOW)) -ge 5 ]        # the suspend itself takes 2 s
+    # The timeout if it comes first; at most 65000 s ahead (the Aura's RTC can't take alarms more than 18 h ahead).
+    [ "$TIMEOUT_S" -gt 0 ] && [ $((START + TIMEOUT_S)) -lt "$WAKE_AT" ] && WAKE_AT=$((START + TIMEOUT_S))
+    [ $((WAKE_AT - NOW)) -gt 65000 ] && WAKE_AT=$((NOW + 65000))
+    [ $((WAKE_AT - NOW)) -ge 6 ]        # going to sleep takes 3-4 s; stay awake for a shorter wait
 }
 
 clock_color() {
@@ -981,16 +984,19 @@ go_sleep() {
     # Let the screen updates finish before suspend_until flags the subsystems for sleep.
     draw_clock wait
     msleep 1000
+    NOW=$(date +%s)
     t=$WAKE_AT
-    [ "$TIMEOUT_S" -gt 0 ] && [ $((START + TIMEOUT_S)) -lt "$t" ] && t=$((START + TIMEOUT_S))
-    [ $((t - NOW)) -gt 65000 ] && t=$((NOW + 65000))    # the Aura's RTC can't take alarms more than 18 h ahead
+    # Too close now (Wi-Fi's teardown can take seconds): stay awake; the main loop does the update or the timeout.
+    [ $((t - NOW)) -ge 4 ] || return
     if ! suspend_until "$t"; then
         SLEEP_RETRY_AT=$(($(date +%s) + 10))
         return
     fi
     NOW=$(date +%s)
-    if [ "$NOW" -ge $((t - 2)) ]; then
-        log "woke up by the alarm"
+    # The alarm comes within a second or two of t; clearly earlier, it was the power button. Slightly early, the main
+    # loop just waits for the update (it never sleeps with less than 6 s to go).
+    if [ "$NOW" -ge $((t - 10)) ]; then
+        log "woke up by the alarm ($((NOW - t)) s)"
         return
     fi
     # Woken early: the power button. The bar comes at once; the light follows with the button's own event (a touch or
@@ -1005,7 +1011,9 @@ go_sleep() {
 # after the wake-up, or 1 at once if the kernel refused.
 # The alarm goes through bin/primitive alarm (the /dev/rtc0 ioctl): the Aura's pmic_rtc has no sysfs wakealarm.
 suspend_until() {
-    if ! out=$("$PRIMITIVE" alarm "$1"); then
+    # Relative to the RTC's own time: set from the system clock, the alarm went off seconds early or late (the two
+    # clocks drift apart), and once early before the timeout, which then slept until a button press.
+    if ! out=$("$PRIMITIVE" alarm "+$(($1 - $(date +%s)))"); then
         log "suspend: cannot set the alarm: $out"
         return 1
     fi
