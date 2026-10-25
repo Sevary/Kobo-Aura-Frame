@@ -36,7 +36,8 @@ static int usage(void)
             "       LOOK: --width W --height H (default 758 1014, portrait) --margin PCT (20) --ink GREY (0 = black\n"
             "             ink, 100 = the browser's grey) --alpha F (1.5, opacity factor)\n"
             "       shanshui mathcheck [N]   hashes of N libm results, to compare with the browser's\n"
-            "       shanshui alarm [EPOCH|off]   set or clear the RTC wake-up alarm; prints the RTC time and the alarm\n"
+            "       shanshui alarm [EPOCH|+SECS|off]   set (+SECS: after the RTC's own time) or clear the RTC alarm;\n"
+            "                      prints the RTC time and the alarm\n"
             "       shanshui version\n");
     return 2;
 }
@@ -369,9 +370,9 @@ static int mathcheck(int argc, char **argv)
     return 0;
 }
 
-// shanshui alarm [EPOCH|off]: sets the RTC wake-up alarm to EPOCH (seconds since 1970, UTC) or clears it, through
-// the /dev/rtc0 ioctl as KOReader does (the Aura's pmic_rtc has no sysfs wakealarm), then prints the RTC's time and
-// alarm. The RTC keeps UTC.
+// shanshui alarm [EPOCH|+SECS|off]: sets the RTC wake-up alarm to EPOCH (seconds since 1970, UTC) or SECS after the
+// RTC's own time, or clears it, through the /dev/rtc0 ioctl as KOReader does (the Aura's pmic_rtc has no sysfs
+// wakealarm), then prints the RTC's time and alarm. The RTC keeps UTC.
 struct kobo_rtc_time {
     int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
 };
@@ -386,6 +387,20 @@ enum {
     KOBO_RTC_WKALM_SET = 0x4028700f,
     KOBO_RTC_WKALM_RD = 0x80287010,
 };
+
+// Seconds since 1970 of an RTC time (UTC), by days from the civil date (newlib has no timegm).
+static time_t rtc_epoch(const struct kobo_rtc_time *t)
+{
+    long y = t->tm_year + 1900, m = t->tm_mon + 1;
+    if (m <= 2)
+        y--;
+    long era = (y >= 0 ? y : y - 399) / 400;
+    long yoe = y - era * 400;
+    long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + t->tm_mday - 1;
+    long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    long days = era * 146097 + doe - 719468;
+    return (time_t)days * 86400 + t->tm_hour * 3600 + t->tm_min * 60 + t->tm_sec;
+}
 
 static int alarm_cmd(int argc, char **argv)
 {
@@ -404,7 +419,9 @@ static int alarm_cmd(int argc, char **argv)
         if (strcmp(argv[1], "off") == 0) {
             w.time = now;           // a valid time, with the alarm disabled
         } else {
-            time_t t = (time_t)atoll(argv[1]);
+            // "+N": N seconds after the RTC's own time. The system clock and the RTC drift apart by seconds over
+            // hours, and an alarm set from the system clock went off early or late by that much.
+            time_t t = argv[1][0] == '+' ? rtc_epoch(&now) + atoll(argv[1] + 1) : (time_t)atoll(argv[1]);
             struct tm tm;
             gmtime_r(&t, &tm);
             w.enabled = 1;

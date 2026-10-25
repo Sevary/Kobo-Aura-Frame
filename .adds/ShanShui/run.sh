@@ -1,8 +1,9 @@
 #!/bin/sh
 # Shan Shui viewer for the Kobo Aura (N514). Started from NickelMenu. The landscape is painted on the device by
 # bin/shanshui (LingDong's Shan Shui Infinite, ported to C), one frame ahead of the one on screen.
-#   run.sh [log] [MAX_FRAMES]   stop Nickel, show the frames, then give the screen back to Nickel;
-#                               "log" writes log.txt (off by default; probe and debug always log)
+#   run.sh [log] [pwrtest] [MAX_FRAMES]   stop Nickel, show the frames, then give the screen back to Nickel;
+#                               "log" writes log.txt (off by default; probe and debug always log); "pwrtest" adds a
+#                               line with the battery level to pwrtest.csv at the start, on every update and at the end
 #   run.sh stop           ask a running viewer to stop
 #   run.sh probe          log what this Kobo offers (busybox tools, input devices, framebuffer); changes nothing
 #   run.sh debug [SECS]   log raw and mapped taps for SECS seconds (default 60) with Nickel still running
@@ -30,6 +31,11 @@ log() { [ -z "$LOG_ON" ] || echo "$(date): $*" >> "$LOG"; }
 LOG_ON=
 if [ "$1" = log ]; then
     LOG_ON=1
+    shift
+fi
+PWR_LOG=
+if [ "$1" = pwrtest ]; then
+    PWR_LOG="$BASE/pwrtest.csv"
     shift
 fi
 
@@ -439,6 +445,14 @@ draw_clock() {
     [ "$color" != BLACK ] && wf=GL16
     "$FBINK" $FBV -q ${1:+-w} -W "$wf" -y 0 -x 0 -S "$INFO_SIZE" -C "$color" -B WHITE " $(date +%H:%M) "
     return 0
+}
+
+# pwrtest: pwr_record EVENT adds "time,seconds since the start,EVENT,battery %,status,light" to pwrtest.csv.
+pwr_record() {
+    [ -n "$PWR_LOG" ] || return 0
+    battery_read
+    now=$(date +%s)
+    echo "$(date '+%Y-%m-%d %H:%M:%S'),$((now - ${START:-$now})),$1,${BAT_PCT},${BAT_STATUS},${FL_LEVEL:-0}" >> "$PWR_LOG"
 }
 
 fb_save() {
@@ -996,12 +1010,22 @@ busy() {
 can_sleep() {
     [ "$POWER_SAVE" = On ] && [ "$NOW" -ge "$AWAKE_UNTIL" ] && [ "$NOW" -ge "$SLEEP_RETRY_AT" ] || return 1
     busy && return 1
-    [ $((NEXT_AT - NOW)) -ge 5 ] || return 1        # the suspend itself takes 2 s
+    wake_target
+    [ $((WAKE_T - NOW)) -ge 6 ] || return 1         # going to sleep takes 3-4 s; stay awake for a shorter wait
     # Scroll: the next update's frame must be painted already, so the wake-up only has to show it.
     if [ "$ANIMATION" = Scroll ]; then
         next_pos "$STEP"
         frame_file "$TARGET" || return 1
     fi
+    return 0
+}
+
+# WAKE_T: when to wake up: the next update, or the timeout if it comes first (at most 65000 s ahead: the Aura's RTC
+# can't take alarms more than 18 h ahead).
+wake_target() {
+    WAKE_T=$NEXT_AT
+    [ "$TIMEOUT_S" -gt 0 ] && [ $((START + TIMEOUT_S)) -lt "$WAKE_T" ] && WAKE_T=$((START + TIMEOUT_S))
+    [ $((WAKE_T - NOW)) -gt 65000 ] && WAKE_T=$((NOW + 65000))
     return 0
 }
 
@@ -1043,16 +1067,20 @@ go_sleep() {
     # Let the screen updates finish before suspend_until flags the subsystems for sleep.
     draw_clock wait
     msleep 1000
-    t=$NEXT_AT
-    [ "$TIMEOUT_S" -gt 0 ] && [ $((START + TIMEOUT_S)) -lt "$t" ] && t=$((START + TIMEOUT_S))
-    [ $((t - NOW)) -gt 65000 ] && t=$((NOW + 65000))    # the Aura's RTC can't take alarms more than 18 h ahead
+    NOW=$(date +%s)
+    wake_target
+    t=$WAKE_T
+    # Too close now (Wi-Fi's teardown can take seconds): stay awake; the main loop does the update or the timeout.
+    [ $((t - NOW)) -ge 4 ] || return
     if ! suspend_until "$t"; then
         SLEEP_RETRY_AT=$(($(date +%s) + 10))
         return
     fi
     NOW=$(date +%s)
-    if [ "$NOW" -ge $((t - 2)) ]; then
-        log "woke up by the alarm"
+    # The alarm comes within a second or two of t; clearly earlier, it was the power button. Slightly early, the main
+    # loop just waits for the update (it never sleeps with less than 6 s to go).
+    if [ "$NOW" -ge $((t - 10)) ]; then
+        log "woke up by the alarm ($((NOW - t)) s)"
         return
     fi
     # Woken early: the power button. The bar comes at once; the light follows with the button's own event (a touch or
@@ -1071,7 +1099,9 @@ go_sleep() {
 # after the wake-up, or 1 at once if the kernel refused.
 # The alarm goes through bin/shanshui alarm (the /dev/rtc0 ioctl): the Aura's pmic_rtc has no sysfs wakealarm.
 suspend_until() {
-    if ! out=$("$SHANSHUI" alarm "$1"); then
+    # Relative to the RTC's own time: set from the system clock, the alarm went off seconds early or late (the two
+    # clocks drift apart), and once early before the timeout, which then slept until a button press.
+    if ! out=$("$SHANSHUI" alarm "+$(($1 - $(date +%s)))"); then
         log "suspend: cannot set the alarm: $out"
         return 1
     fi
@@ -1106,6 +1136,7 @@ cleanup() {
     exec 4<&-               # the FIFO, so Nickel doesn't inherit it
     rm -f "$FIFO"
     if [ -n "$NICKEL_STOPPED" ]; then
+        pwr_record end
         # leave the light as it was when we started
         { [ "$FL_MODE" = ioctl ] || [ "$FL_MODE" = sysfs ]; } && [ -n "$FL_START" ] && [ "$FL_LEVEL" != "$FL_START" ] && set_frontlight "$FL_START"
         log "cleanup: restoring framebuffer"
@@ -1257,6 +1288,11 @@ next_frame
 next_update_at
 NOW=$(date +%s)
 START=$NOW
+if [ -n "$PWR_LOG" ]; then
+    echo "# $(date '+%Y-%m-%d %H:%M:%S'): update $UPDATE, timeout $TIMEOUT, animation $ANIMATION, clock $CLOCK, power-saving $POWER_SAVE, light $FL_LEVEL" >> "$PWR_LOG"
+    echo "time,seconds,event,battery,status,light" >> "$PWR_LOG"
+    pwr_record start
+fi
 BAT_NEXT=$((NOW + BATTERY_CHECK))
 CLOCK_NEXT=$((NOW - NOW % 60 + 60))
 
@@ -1301,6 +1337,7 @@ while :; do
     elif [ "$STATE" = menu ]; then
         [ "$NOW" -ge "$MENU_UNTIL" ] && hide_bar
     elif [ -n "$WAITING" ] || [ "$NOW" -ge "$NEXT_AT" ]; then
+        [ -z "$WAITING" ] && pwr_record update     # once per update, not for the retries while a frame is painted
         [ "$MAX_FRAMES" -gt 0 ] && [ "$COUNT" -ge "$MAX_FRAMES" ] && break
         if [ "$ANIMATION" = Redraw ] && [ -z "$WAITING" ]; then
             log "timer: new landscape"
