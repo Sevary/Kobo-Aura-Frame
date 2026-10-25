@@ -28,7 +28,13 @@ FBINK=fbink_stub
 fbink_stub() { echo "fbink $*" >> "$T/fbink"; }
 PRIMITIVE=primitive_stub
 # "info FILE...": the test images hold their size as text.
+# "clockbg ...": logged to $T/clockbg, prints STUB_LUM (fails without it).
 primitive_stub() {
+    if [ "$1" = clockbg ]; then
+        echo "$*" >> "$T/clockbg"
+        [ -n "$STUB_LUM" ] && echo "$STUB_LUM"
+        return
+    fi
     [ "$1" = info ] || return 1
     shift
     for f in "$@"; do read -r w h < "$f" && echo "$w $h $f"; done
@@ -57,7 +63,8 @@ list_next "$TRI_TIME_VALUES" fast; eq "after fast" "$L_VAL" 1s
 ok "30min has no next value" '! list_next "$TRI_TIME_VALUES" 30min'
 list_prev "$TRI_TIME_VALUES" 3s; eq "before 3s (from the environment)" "$L_VAL" 1s
 list_next "$TRI_TIME_VALUES" 3s; eq "after 3s" "$L_VAL" 5s
-list_next "$KEEP_IMAGE_VALUES" 20min; eq "keep after 20min" "$L_VAL" 1h
+list_next "$KEEP_IMAGE_VALUES" 20min; eq "keep after 20min" "$L_VAL" 30min
+list_prev "$KEEP_IMAGE_VALUES" 1h; eq "keep before 1h" "$L_VAL" 30min
 list_next "$TRIANGLES_VALUES" 60; eq "triangles after 60" "$L_VAL" 120
 list_next "$TRIANGLES_VALUES" 240; eq "triangles after 240" "$L_VAL" 300
 list_next "$TRIANGLES_VALUES" 360; eq "triangles after 360" "$L_VAL" 420
@@ -222,13 +229,38 @@ eq "triangles counted" "$TOTAL" 3
 CLOCK=On
 POWER_SAVE=Off      # the menu row tests left it at their last value
 : > "$T/fbink"
+glyphWidth=8
+INFO_H=24
+STUB_LUM=200
 show_frame "$CUR" 0
-ok "the clock comes after the picture" 'tail -n 1 "$T/fbink" | grep -q " -W DU .* -C BLACK -B WHITE "'
+eq "finished, light picture: its own box under the clock" "$(tail -n 3 "$T/clockbg" | head -n 1)" \
+    "clockbg $CUR 0 0 168 24 0 $GEN_DIR/clock.pgm"
+ok "then the box, without a refresh" 'tail -n 2 "$T/fbink" | head -n 1 | grep -q -- " -b -a -g file=$GEN_DIR/clock.pgm"'
+ok "the clock comes after the picture: black, no background" 'tail -n 1 "$T/fbink" | grep -q " -W GL16 -O .* -C BLACK "'
+STUB_LUM=90
+: > "$T/fbink"
+draw_clock
+ok "finished, dark picture: white clock" 'tail -n 1 "$T/fbink" | grep -q " -O .* -C WHITE "'
 POWER_SAVE=On
 ACTIVE=0
 : > "$T/fbink"
 draw_clock
-ok "power-saving, woken by the alarm: grey clock with GL16" 'grep -q " -W GL16 .* -C GRAY6 " "$T/fbink"'
+ok "power-saving, woken by the alarm, dark picture: light grey clock" 'tail -n 1 "$T/fbink" | grep -q " -O .* -C GRAY9 "'
+STUB_LUM=200
+: > "$T/fbink"
+draw_clock
+ok "power-saving, woken by the alarm, light picture: grey clock" 'tail -n 1 "$T/fbink" | grep -q " -O .* -C GRAY6 "'
+POWER_SAVE=Off
+PHASE=draw
+STUB_LUM=40
+draw_clock
+eq "while drawing: the box 60 % white" "$(tail -n 1 "$T/clockbg")" "clockbg $CUR 0 0 168 24 60 $GEN_DIR/clock.pgm"
+ok "while drawing: black, whatever is behind" 'tail -n 1 "$T/fbink" | grep -q " -O .* -C BLACK "'
+STUB_LUM=
+: > "$T/fbink"
+draw_clock
+ok "clockbg failed: black on white as before" 'tail -n 1 "$T/fbink" | grep -q " -C BLACK -B WHITE "'
+PHASE=keep
 CLOCK=Off
 
 # ---- power-saving decisions

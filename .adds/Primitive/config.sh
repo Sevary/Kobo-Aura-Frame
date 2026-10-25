@@ -5,11 +5,11 @@
 : "${TRI_TIME:=10s}"       # fast 1s 5s 10s 15s 30s 1min 2min 5min 10min 30min: time per triangle, on the clock
                            # (fast: each one as soon as it is found)
 : "${TRIANGLES:=120}"      # 30 60 120 180 240 300 360 420: triangles per image (a change applies to the next image)
-: "${KEEP_IMAGE:=4h}"      # 1h 2h 4h 12h 24h: how long a finished image stays before the next one starts
+: "${KEEP_IMAGE:=4h}"      # 10min 30min 1h 2h 4h 12h 24h: how long a finished image stays before the next one starts
 : "${DITHER:=Off}"         # Off On: 32 grey levels instead of the panel's 16, the odd ones as a fine checkerboard of
                            # their two neighbours (applies from the next triangle on; the final refresh shows it all)
 : "${TIMEOUT:=inf}"        # 1h 2h 4h 12h 24h 7d 30d inf: back to Nickel this long after the start
-: "${CLOCK:=Off}"          # Off On: the time in black at the top left while the bar is hidden
+: "${CLOCK:=Off}"          # Off On: the time at the top left while the bar is hidden (dark or light, by the picture)
 : "${POWER_SAVE:=Off}"     # Off On: sleep between triangles and while an image is kept (see below)
 # ORIENTATION (Portrait Landscape) is kept in settings.ini by Flip; without it, ROTATION below decides.
 
@@ -56,6 +56,8 @@
 : "${AWAKE_SECONDS:=20}"
 : "${POWER_HOLD_MS:=2000}" # holding the power button this long leaves the viewer; a short press shows the bar
 : "${CLOCK_DIM:=GRAY6}"    # the clock's colour while the Kobo sleeps or updates on its own (GRAY6: about 60 % black)
+: "${CLOCK_DIM_DARK:=GRAY9}" # the same on a dark part of a finished picture (GRAY9: about 60 % white)
+: "${CLOCK_BG_OPACITY:=60}" # while an image is drawn, the clock's box is the picture mixed with this much white (%)
 : "${KEEP_WIFI:=0}"        # 1: keep Wi-Fi on while power-saving (for SSH tests; SSH doesn't answer while it sleeps)
 
 # Frontlight directory under /sys/class/backlight (empty = first one found; "run.sh probe" lists them).

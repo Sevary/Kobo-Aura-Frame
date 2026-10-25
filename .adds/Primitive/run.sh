@@ -40,7 +40,7 @@ fi
 SETTINGS="TRI_TIME TRIANGLES KEEP_IMAGE DITHER TIMEOUT CLOCK POWER_SAVE ORIENTATION"
 TRI_TIME_VALUES="fast 1s 5s 10s 15s 30s 1min 2min 5min 10min 30min"
 TRIANGLES_VALUES="30 60 120 180 240 300 360 420"
-KEEP_IMAGE_VALUES="1h 2h 4h 12h 24h"
+KEEP_IMAGE_VALUES="10min 30min 1h 2h 4h 12h 24h"
 TIMEOUT_VALUES="1h 2h 4h 12h 24h 7d 30d inf"
 CLOCK_VALUES="Off On"
 POWER_SAVE_VALUES="Off On"
@@ -427,17 +427,26 @@ next_update_at() {
     NEXT_AT=$(($1 - sod % INTERVAL + INTERVAL))
 }
 
-# draw_clock: draws the clock if it is on: black, or CLOCK_DIM while power-saving lets the Kobo sleep (see
-# clock_color). Not before an image's background is on screen: it comes with it. Black is drawn with DU (fast), grey
-# with GL16: DU only knows black and white, and turns a grey clock white. draw_clock wait: returns when the screen
-# update is done (fbink -w). Always returns 0.
+# draw_clock: draws the clock if it is on, over the picture without a background of its own: first the clock's box
+# from the frame on screen (CUR, cut out by bin/primitive clockbg; it also covers the previous time), then the time
+# on it. While the image is drawn the box is mixed with CLOCK_BG_OPACITY % white and the time is dark, so nothing
+# needs deciding per triangle; once it is finished the box is the picture itself and the time is dark on a light box,
+# light on a dark one (see clock_color). Not before an image's background is on screen: it comes with it. Drawn with
+# GL16 (the box has greys). draw_clock wait: returns when the screen update is done (fbink -w). Always returns 0.
 draw_clock() {
     [ "$CLOCK" = On ] || return 0
     [ -n "$CUR" ] || return 0
-    color=$(clock_color)
-    wf=DU
-    [ "$color" != BLACK ] && wf=GL16
-    "$FBINK" $FBV -q ${1:+-w} -W "$wf" -y 0 -x 0 -S "$INFO_SIZE" -C "$color" -B WHITE " $(date +%H:%M) "
+    op=0
+    [ "$PHASE" = draw ] && op=$CLOCK_BG_OPACITY
+    box="$GEN_DIR/clock.pgm"
+    if lum=$("$PRIMITIVE" clockbg "$CUR" 0 0 $((7 * glyphWidth * INFO_SIZE)) "$INFO_H" "$op" "$box"); then
+        dark=
+        [ "$op" -eq 0 ] && [ "$lum" -lt 128 ] && dark=1
+        "$FBINK" $FBV -q -b -a -g "file=$box"
+        "$FBINK" $FBV -q ${1:+-w} -W GL16 -O -y 0 -x 0 -S "$INFO_SIZE" -C "$(clock_color "$dark")" " $(date +%H:%M) "
+    else
+        "$FBINK" $FBV -q ${1:+-w} -W GL16 -y 0 -x 0 -S "$INFO_SIZE" -C "$(clock_color)" -B WHITE " $(date +%H:%M) "
+    fi
     return 0
 }
 
@@ -946,8 +955,14 @@ can_sleep() {
     [ $((WAKE_AT - NOW)) -ge 6 ]        # going to sleep takes 3-4 s; stay awake for a shorter wait
 }
 
+# clock_color [dark]: black, or CLOCK_DIM while power-saving lets the Kobo sleep; on a dark box ("dark" set) white, or
+# CLOCK_DIM_DARK.
 clock_color() {
-    if [ "$POWER_SAVE" = On ] && [ "$ACTIVE" != 1 ]; then echo "$CLOCK_DIM"; else echo BLACK; fi
+    if [ "$POWER_SAVE" = On ] && [ "$ACTIVE" != 1 ]; then
+        if [ -n "$1" ]; then echo "$CLOCK_DIM_DARK"; else echo "$CLOCK_DIM"; fi
+    elif [ -n "$1" ]; then echo WHITE
+    else echo BLACK
+    fi
 }
 
 # wake_active [L]: the user is here (a tap or a button): light back to their level (with L, the light button: on,
