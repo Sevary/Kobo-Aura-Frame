@@ -233,33 +233,75 @@ glyphWidth=8
 INFO_H=24
 STUB_LUM=200
 show_frame "$CUR" 0
-eq "finished, light picture: its own box under the clock" "$(tail -n 3 "$T/clockbg" | head -n 1)" \
-    "clockbg $CUR 0 0 168 24 0 $GEN_DIR/clock.pgm"
-ok "then the box, without a refresh" 'tail -n 2 "$T/fbink" | head -n 1 | grep -q -- " -b -a -g file=$GEN_DIR/clock.pgm"'
-ok "the clock comes after the picture: black, no background" 'tail -n 1 "$T/fbink" | grep -q " -W GL16 -O .* -C BLACK "'
-STUB_LUM=90
-: > "$T/fbink"
-draw_clock
-ok "finished, dark picture: white clock" 'tail -n 1 "$T/fbink" | grep -q " -O .* -C WHITE "'
+eq "the clock measures the picture behind it and cuts it out" "$(tail -n 1 "$T/clockbg")" \
+    "clockbg $CUR 0 0 168 24 $GEN_DIR/clock.pgm"
+ok "the picture under the clock first, without a refresh" \
+    'tail -n 2 "$T/fbink" | head -n 1 | grep -q -- " -b -a -g file=$GEN_DIR/clock.pgm"'
+ok "then the time on it, no box, with GL16" 'tail -n 1 "$T/fbink" | grep -q -- "-W GL16 -O -y 0 -x 0 -S 3 -C BLACK "'
+# clock_is NAME LUM FG: with the picture's mean grey LUM behind it, the clock is FG, without a box.
+clock_is() {
+    STUB_LUM=$2
+    : > "$T/fbink"
+    draw_clock
+    ok "$1: $3, no box" "tail -n 1 \"\$T/fbink\" | grep -q -- ' -O .* -C $3 ' && ! grep -q -- ' -B ' \"\$T/fbink\""
+}
+clock_is "finished, awake, light picture" 200 BLACK
+clock_is "finished, awake, dark picture" 90 WHITE
+clock_is "finished, awake, black picture" 0 WHITE
 POWER_SAVE=On
 ACTIVE=0
-: > "$T/fbink"
-draw_clock
-ok "power-saving, woken by the alarm, dark picture: light grey clock" 'tail -n 1 "$T/fbink" | grep -q " -O .* -C GRAY9 "'
-STUB_LUM=200
-: > "$T/fbink"
-draw_clock
-ok "power-saving, woken by the alarm, light picture: grey clock" 'tail -n 1 "$T/fbink" | grep -q " -O .* -C GRAY6 "'
-POWER_SAVE=Off
+clock_is "finished, sleeping, white picture" 255 GRAY6
+clock_is "finished, sleeping, black picture" 0 GRAY9
+clock_is "finished, sleeping, mid grey picture" 136 GRAY3
 PHASE=draw
-STUB_LUM=40
-draw_clock
-eq "while drawing: the box 60 % white" "$(tail -n 1 "$T/clockbg")" "clockbg $CUR 0 0 168 24 60 $GEN_DIR/clock.pgm"
-ok "while drawing: black, whatever is behind" 'tail -n 1 "$T/fbink" | grep -q " -O .* -C BLACK "'
-STUB_LUM=
+DRAW_LVL=
+clock_is "drawing, sleeping, light background" 200 GRAY4
+POWER_SAVE=Off
+clock_is "drawing: the colour goes by the background measured first" 40 BLACK
+ok "drawing: the picture under the clock first, too" 'grep -q -- " -b -a -g file=$GEN_DIR/clock.pgm" "$T/fbink"'
+DRAW_LVL=
+clock_is "drawing, awake, dark background" 40 WHITE
+clock_is "drawing: stays white when the picture behind turns light" 200 WHITE
+DRAW_LVL=
+clock_is "drawing, awake, light background" 200 BLACK
+DRAW_LVL=
+clock_is "clockbg failed: as on white" "" BLACK
+ok "clockbg failed: no picture under it" '! grep -q -- " -g file=$GEN_DIR/clock.pgm" "$T/fbink"'
+# A triangle doesn't redraw the clock; one that reaches into it gets the time on top again. The last one's finished
+# picture gets the clock as usual.
+STUB_LUM=200
+STATE=hidden
+CLOCK_LVL=12
+CLOCK_TXT=" $(date +%H:%M) "
+K=0
+IMG_COUNT=3
+echo x > "$GEN_DIR/0001.pgm"
+echo x > "$GEN_DIR/0001-168-8.pgm"
 : > "$T/fbink"
-draw_clock
-ok "clockbg failed: black on white as before" 'tail -n 1 "$T/fbink" | grep -q " -C BLACK -B WHITE "'
+next_triangle
+eq "with the clock on, a triangle beside it is only its box" "$(cat "$T/fbink")" "fbink -q -W GL16 -a -g file=$GEN_DIR/0001-168-8.pgm,x=168,y=8"
+echo x > "$GEN_DIR/0002.pgm"
+echo x > "$GEN_DIR/0002-167-23.pgm"
+: > "$T/fbink"
+next_triangle
+eq "a triangle over the clock: its box, then the time again" "$(tr '\n' '|' < "$T/fbink")" \
+    "fbink -q -W GL16 -a -g file=$GEN_DIR/0002-167-23.pgm,x=167,y=23|fbink -q -W GL16 -O -y 0 -x 0 -S 3 -C BLACK $CLOCK_TXT|"
+# The minute has changed since the clock was drawn: the picture under it first (from the frame with the triangle).
+CLOCK_TXT=" 99:99 "
+K=1
+echo x > "$GEN_DIR/0002-0-0.pgm"
+: > "$T/fbink"
+: > "$T/clockbg"
+next_triangle
+eq "new minute: the picture under the clock cut out of the frame" "$(cat "$T/clockbg")" "clockbg $GEN_DIR/0002.pgm 0 0 168 24 $GEN_DIR/clock.pgm"
+eq "new minute: triangle, picture under the clock (no refresh), then the new time" "$(tr '\n' '|' < "$T/fbink")" \
+    "fbink -q -W GL16 -a -g file=$GEN_DIR/0002-0-0.pgm,x=0,y=0|fbink -q -b -a -g file=$GEN_DIR/clock.pgm|fbink -q -W GL16 -O -y 0 -x 0 -S 3 -C BLACK  $(date +%H:%M) |"
+eq "new minute: remembered" "$CLOCK_TXT" " $(date +%H:%M) "
+echo x > "$GEN_DIR/0003.pgm"
+echo x > "$GEN_DIR/0003-7-8.pgm"
+: > "$T/fbink"
+next_triangle
+ok "the last triangle: the finished picture's clock without a box" 'tail -n 1 "$T/fbink" | grep -q -- " -O .* -C BLACK "'
 PHASE=keep
 CLOCK=Off
 
@@ -283,7 +325,7 @@ eq "until the next triangle" "$WAKE_AT" "$NEXT_AT"
 CLOCK=On
 CLOCK_NEXT=$((NOW + 10))
 can_sleep
-eq "with the clock: until the next minute" "$WAKE_AT" "$CLOCK_NEXT"
+eq "with the clock: still until the next triangle (the clock doesn't wake it)" "$WAKE_AT" "$NEXT_AT"
 CLOCK=Off
 NEXT_AT=$((NOW + 5))
 ok "not for less than 6 s" '! can_sleep'

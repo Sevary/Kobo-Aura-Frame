@@ -34,8 +34,8 @@ static int usage(void)
             "               --runs N (4) --alpha A (128) --seed S (default: the time)\n"
             "       primitive alarm [EPOCH|+SECS|off]   set (+SECS: after the RTC's own time) or clear the RTC alarm;\n"
             "                      prints the RTC time and the alarm\n"
-            "       primitive clockbg FRAME X Y W H OPACITY OUT   the box of FRAME (PGM) under the clock, mixed with\n"
-            "                      OPACITY %% white, to OUT; prints the box's mean grey (0-255)\n"
+            "       primitive clockbg FRAME X Y W H [OUT]   the mean grey (0-255) of a box of FRAME (PGM), for the\n"
+            "                      clock; with OUT, the box as a PGM\n"
             "       primitive version\n");
     return 2;
 }
@@ -375,14 +375,14 @@ static int info(int argc, char **argv)
     return rc;
 }
 
-// primitive clockbg FRAME X Y W H OPACITY OUT: writes the box X,Y,W,H of FRAME (a P5 PGM as the generator writes them)
-// to OUT, mixed with OPACITY % white (0: unchanged), and prints the box's mean grey in FRAME (0 black - 255 white).
-// run.sh draws OUT under the clock and picks the clock's colour from the mean.
+// primitive clockbg FRAME X Y W H [OUT]: prints the mean grey (0 black - 255 white) of the box X,Y,W,H of FRAME (a P5
+// PGM as the generator writes them), and with OUT writes the box there as a PGM. run.sh picks the clock's colours from
+// the mean, and draws OUT under the clock to take the previous time away.
 static int clockbg(int argc, char **argv)
 {
-    if (argc != 8)
+    if (argc != 6 && argc != 7)
         return usage();
-    int x = atoi(argv[2]), y = atoi(argv[3]), w = atoi(argv[4]), h = atoi(argv[5]), op = atoi(argv[6]);
+    int x = atoi(argv[2]), y = atoi(argv[3]), w = atoi(argv[4]), h = atoi(argv[5]);
     FILE *f = fopen(argv[1], "rb");
     int fw, fh, max;
     if (!f || fscanf(f, "P5 %d %d %d", &fw, &fh, &max) != 3 || max != 255 || fgetc(f) == EOF) {
@@ -392,8 +392,8 @@ static int clockbg(int argc, char **argv)
         return 1;
     }
     long data = ftell(f);
-    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > fw || y + h > fh || op < 0 || op > 100) {
-        fprintf(stderr, "primitive: box %d,%d %dx%d not inside %dx%d (or opacity %d)\n", x, y, w, h, fw, fh, op);
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > fw || y + h > fh) {
+        fprintf(stderr, "primitive: box %d,%d %dx%d not inside %dx%d\n", x, y, w, h, fw, fh);
         fclose(f);
         return 1;
     }
@@ -404,13 +404,11 @@ static int clockbg(int argc, char **argv)
         uint8_t *row = g.px + (size_t)r * w;
         if (fseek(f, data + (long)(y + r) * fw + x, SEEK_SET) != 0 || fread(row, 1, (size_t)w, f) != (size_t)w)
             rc = 1;
-        for (int c = 0; c < w && rc == 0; c++) {
+        for (int c = 0; c < w && rc == 0; c++)
             sum += row[c];
-            row[c] = (uint8_t)((row[c] * (100 - op) + 255 * op + 50) / 100);
-        }
     }
     fclose(f);
-    if (rc == 0 && gray_write_pgm(&g, argv[7], 0, 0, w, h) != 0)
+    if (rc == 0 && argc == 7 && gray_write_pgm(&g, argv[6], 0, 0, w, h) != 0)
         rc = 1;
     if (rc == 0)
         printf("%ld\n", sum / ((long)w * h));

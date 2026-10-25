@@ -49,15 +49,18 @@
 
 # Power-saving (POWER_SAVE=On): the Kobo sleeps (suspend to RAM) until the next triangle or the end of KEEP_IMAGE,
 # woken by the RTC alarm or the power button (not by the light button or taps: the Aura's keypad driver only wakes on
-# the power key; the light button works while it is awake and then also turns the light on). With the clock on it also
-# wakes every minute to update it. Woken by the power button it stays awake AWAKE_SECONDS after the last of: a tap or
-# button, the bar or menu closing; woken by the alarm it sleeps again once the triangle is on screen, with the light
-# off. TRI_TIME fast never sleeps while drawing, 1s and 5s don't either (too short).
+# the power key; the light button works while it is awake and then also turns the light on). The clock doesn't wake it:
+# while it sleeps, the clock is updated only with the triangles (or the next image). Woken by the power button it stays
+# awake AWAKE_SECONDS after the last of: a tap or button, the bar or menu closing; woken by the alarm it sleeps again
+# once the triangle is on screen, with the light off. TRI_TIME fast never sleeps while drawing, 1s and 5s don't either
+# (too short).
 : "${AWAKE_SECONDS:=20}"
 : "${POWER_HOLD_MS:=2000}" # holding the power button this long leaves the viewer; a short press shows the bar
-: "${CLOCK_DIM:=GRAY6}"    # the clock's colour while the Kobo sleeps or updates on its own (GRAY6: about 60 % black)
-: "${CLOCK_DIM_DARK:=GRAY9}" # the same on a dark part of a finished picture (GRAY9: about 60 % white)
-: "${CLOCK_BG_OPACITY:=60}" # while an image is drawn, the clock's box is the picture mixed with this much white (%)
+# The clock is the time right on the picture (no box); its colour comes from the mean grey of the picture behind it
+# (one of the 16 levels; while an image is drawn, of its background, measured once at the start). Awake: black on a
+# light picture and white on a dark one. While the Kobo sleeps: a grey this far (%) from the picture's grey to black
+# (light picture) or to white (dark one).
+: "${CLOCK_DIM_PCT:=60}"
 : "${KEEP_WIFI:=0}"        # 1: keep Wi-Fi on while power-saving (for SSH tests; SSH doesn't answer while it sleeps)
 
 # Frontlight directory under /sys/class/backlight (empty = first one found; "run.sh probe" lists them).

@@ -427,27 +427,72 @@ next_update_at() {
     NEXT_AT=$(($1 - sod % INTERVAL + INTERVAL))
 }
 
-# draw_clock: draws the clock if it is on, over the picture without a background of its own: first the clock's box
-# from the frame on screen (CUR, cut out by bin/primitive clockbg; it also covers the previous time), then the time
-# on it. While the image is drawn the box is mixed with CLOCK_BG_OPACITY % white and the time is dark, so nothing
-# needs deciding per triangle; once it is finished the box is the picture itself and the time is dark on a light box,
-# light on a dark one (see clock_color). Not before an image's background is on screen: it comes with it. Drawn with
-# GL16 (the box has greys). draw_clock wait: returns when the screen update is done (fbink -w). Always returns 0.
+# draw_clock: draws the clock if it is on: the time right on the picture, without a box. First the picture under the
+# clock (cut out of CUR by bin/primitive clockbg) takes the previous time away, then the time goes on it, refreshed
+# together. clockbg also gives the mean grey of that part of the picture (one of the panel's 16 greys), from which
+# clock_colors picks the time's colour (CLOCK_LVL: the grey it went by). While an image is drawn that is the grey of
+# its background, measured once when it is shown (DRAW_LVL), so the colour stays the same while triangles come and go;
+# once it is finished, the picture's grey at every redraw. Not before an image's background is on screen: it comes
+# with it. Drawn with GL16 (greys, no flash on white). draw_clock wait: returns when the screen update is done (fbink
+# -w). Always returns 0.
 draw_clock() {
     [ "$CLOCK" = On ] || return 0
     [ -n "$CUR" ] || return 0
-    op=0
-    [ "$PHASE" = draw ] && op=$CLOCK_BG_OPACITY
     box="$GEN_DIR/clock.pgm"
-    if lum=$("$PRIMITIVE" clockbg "$CUR" 0 0 $((7 * glyphWidth * INFO_SIZE)) "$INFO_H" "$op" "$box"); then
-        dark=
-        [ "$op" -eq 0 ] && [ "$lum" -lt 128 ] && dark=1
+    CLOCK_LVL=15
+    if lum=$("$PRIMITIVE" clockbg "$CUR" 0 0 $((7 * glyphWidth * INFO_SIZE)) "$INFO_H" "$box"); then
+        CLOCK_LVL=$(((lum + 8) / 17))
         "$FBINK" $FBV -q -b -a -g "file=$box"
-        "$FBINK" $FBV -q ${1:+-w} -W GL16 -O -y 0 -x 0 -S "$INFO_SIZE" -C "$(clock_color "$dark")" " $(date +%H:%M) "
-    else
-        "$FBINK" $FBV -q ${1:+-w} -W GL16 -y 0 -x 0 -S "$INFO_SIZE" -C "$(clock_color)" -B WHITE " $(date +%H:%M) "
     fi
+    if [ "$PHASE" = draw ]; then
+        [ -n "$DRAW_LVL" ] || DRAW_LVL=$CLOCK_LVL
+        CLOCK_LVL=$DRAW_LVL
+    fi
+    clock_colors "$CLOCK_LVL"
+    CLOCK_TXT=" $(date +%H:%M) "
+    "$FBINK" $FBV -q ${1:+-w} -W GL16 -O -y 0 -x 0 -S "$INFO_SIZE" -C "$CLOCK_FG" "$CLOCK_TXT"
     return 0
+}
+
+# clock_text X Y: after a triangle whose box starts at X,Y while an image is drawn: if it reaches into the clock (at
+# the top left), the time again on top of it, in the colour it had. If the minute has changed since the clock was last
+# drawn (CLOCK_TXT), the whole clock instead (draw_clock: the picture under it, from CUR, which has the triangle, takes
+# the old time away first).
+clock_text() {
+    [ "$CLOCK" = On ] && [ "$STATE" = hidden ] && [ -n "$CLOCK_TXT" ] || return 0
+    [ "$1" -lt $((7 * glyphWidth * INFO_SIZE)) ] && [ "$2" -lt "$INFO_H" ] || return 0
+    if [ " $(date +%H:%M) " != "$CLOCK_TXT" ]; then
+        draw_clock
+        return 0
+    fi
+    clock_colors "$CLOCK_LVL"
+    "$FBINK" $FBV -q -W GL16 -O -y 0 -x 0 -S "$INFO_SIZE" -C "$CLOCK_FG" "$CLOCK_TXT"
+}
+
+# gray_name L: fbink's name of grey level L (0 black - 15 white).
+gray_name() {
+    case "$1" in
+        0) echo BLACK ;;
+        15) echo WHITE ;;
+        *) printf 'GRAY%X\n' "$1" ;;
+    esac
+}
+
+# clock_colors L: sets CLOCK_FG, the time's colour on a picture of grey level L (0-15). While the Kobo sleeps
+# (power-saving) it is CLOCK_DIM_PCT % of the way from the picture's grey to black (a light picture, L >= 8) or to
+# white (a dark one); awake it is black on a light picture, white on a dark one.
+clock_colors() {
+    bg=$1
+    if [ "$POWER_SAVE" = On ] && [ "$ACTIVE" != 1 ]; then
+        if [ "$bg" -ge 8 ]; then fg=$((bg * (100 - CLOCK_DIM_PCT) / 100))
+        else fg=$((bg + (15 - bg) * CLOCK_DIM_PCT / 100))
+        fi
+    elif [ "$bg" -ge 8 ]; then
+        fg=0
+    else
+        fg=15
+    fi
+    CLOCK_FG=$(gray_name "$fg")
 }
 
 fb_save() {
@@ -864,6 +909,7 @@ show_background() {
     CUR="$GEN_DIR/0000.pgm"
     FAILS=0
     "$FBINK" $FBV -q -W GC16 -a -c -f -g "file=$CUR"
+    DRAW_LVL=                   # the clock's colour while drawing goes by this background (see draw_clock)
     draw_clock
     write_shown
     next_update_at
@@ -888,13 +934,13 @@ next_triangle() {
     xy=${xy%.pgm}
     xy=${xy#*-}
     "$FBINK" $FBV -q -W GL16 -a -g "file=$F,x=${xy%-*},y=${xy#*-}"
-    draw_clock
+    [ "$K" -lt "$IMG_COUNT" ] && clock_text "${xy%-*}" "${xy#*-}"
     rm -f "$F"
     write_shown
     TOTAL=$((TOTAL + 1))
     if [ "$K" -ge "$IMG_COUNT" ]; then
+        PHASE=keep              # first, so the finished picture's clock has no box
         show_frame "$CUR" 1
-        PHASE=keep
         DRAWN_AT=$(date +%s)
         KEEP_UNTIL=$((DRAWN_AT + KEEP_S))
         log "triangle $K of $IMG_COUNT: image done, keeping it for $KEEP_IMAGE"
@@ -925,12 +971,13 @@ image_failed() {
 }
 
 # ---- power-saving (POWER_SAVE=On) ----
-# The Kobo sleeps (suspend to RAM) until the RTC alarm for the next triangle (or the end of KEEP_IMAGE; with the clock on,
-# at most to the next minute) or the power button (the Aura's keypad driver doesn't wake on the light button, nor do
-# taps). ACTIVE=1: woken by the user (or just started); the light is at the user's level (FL_ACTIVE) and the clock
-# black; it stays awake until AWAKE_SECONDS after the last of: a tap or button, the bar or menu closing (busy keeps
-# pushing AWAKE_UNTIL). ACTIVE=0: woken by the alarm; the light stays off, the clock is grey (CLOCK_DIM), and it sleeps
-# again as soon as the triangle is on screen and the next one is found.
+# The Kobo sleeps (suspend to RAM) until the RTC alarm for the next triangle (or the end of KEEP_IMAGE) or the power
+# button (the Aura's keypad driver doesn't wake on the light button, nor do taps). The clock doesn't wake it: while it
+# sleeps the clock shows the time of the last update. ACTIVE=1: woken by the user (or just started); the light is at
+# the user's level (FL_ACTIVE) and the clock black or white; it stays awake until AWAKE_SECONDS after the last of: a
+# tap or button, the bar or menu closing (busy keeps pushing AWAKE_UNTIL). ACTIVE=0: woken by the alarm; the light
+# stays off, the clock is dimmed (CLOCK_DIM_PCT), and it sleeps again as soon as the triangle is on screen and the next
+# one is found.
 
 # True while something is going on that sleeping would cut short: the bar or menu, waiting for the generator.
 busy() {
@@ -948,21 +995,10 @@ can_sleep() {
     else
         WAKE_AT=$KEEP_UNTIL
     fi
-    [ "$CLOCK" = On ] && [ "$CLOCK_NEXT" -lt "$WAKE_AT" ] && WAKE_AT=$CLOCK_NEXT
     # The timeout if it comes first; at most 65000 s ahead (the Aura's RTC can't take alarms more than 18 h ahead).
     [ "$TIMEOUT_S" -gt 0 ] && [ $((START + TIMEOUT_S)) -lt "$WAKE_AT" ] && WAKE_AT=$((START + TIMEOUT_S))
     [ $((WAKE_AT - NOW)) -gt 65000 ] && WAKE_AT=$((NOW + 65000))
     [ $((WAKE_AT - NOW)) -ge 6 ]        # going to sleep takes 3-4 s; stay awake for a shorter wait
-}
-
-# clock_color [dark]: black, or CLOCK_DIM while power-saving lets the Kobo sleep; on a dark box ("dark" set) white, or
-# CLOCK_DIM_DARK.
-clock_color() {
-    if [ "$POWER_SAVE" = On ] && [ "$ACTIVE" != 1 ]; then
-        if [ -n "$1" ]; then echo "$CLOCK_DIM_DARK"; else echo "$CLOCK_DIM"; fi
-    elif [ -n "$1" ]; then echo WHITE
-    else echo BLACK
-    fi
 }
 
 # wake_active [L]: the user is here (a tap or a button): light back to their level (with L, the light button: on,
@@ -1228,10 +1264,13 @@ while :; do
     [ -f "$STOP" ] && break
     [ -n "$EXIT_NOW" ] && break
     NOW=$(date +%s)
-    # On the full minute: refresh the bar's info row if it is shown, else the clock (if on).
+    # On the full minute: refresh the bar's info row if it is shown, else the clock (if on). Not after an alarm wake-up
+    # (power-saving): then the clock comes only with the update.
     if [ "$NOW" -ge "$CLOCK_NEXT" ]; then
         CLOCK_NEXT=$((NOW - NOW % 60 + 60))
-        if [ "$STATE" != hidden ]; then draw_info; else draw_clock; fi
+        if [ "$STATE" != hidden ]; then draw_info
+        elif [ "$POWER_SAVE" != On ] || [ "$ACTIVE" = 1 ]; then draw_clock
+        fi
     fi
     if [ "$TIMEOUT_S" -gt 0 ] && [ "$NOW" -ge $((START + TIMEOUT_S)) ]; then
         log "timeout ($TIMEOUT), returning to Nickel"
