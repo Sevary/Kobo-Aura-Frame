@@ -21,13 +21,14 @@ static int usage(void)
     fprintf(stderr,
             "usage: primitive selftest [-q] [file.pgm]   check memory, file output and the optimiser's speed\n"
             "       primitive info FILE...   print \"W H FILE\" for every image it can read (upright, after EXIF)\n"
-            "       primitive render --image F [--count N] [--out file.pgm] [--target file.pgm] [SCREEN] [EFFORT]\n"
+            "       primitive render --image F [--count N] [--out file.pgm] [--target file.pgm] [--dither] [SCREEN] [EFFORT]\n"
             "                      the whole picture at once, with the time per triangle; --target also writes the\n"
-            "                      working picture the triangles try to match\n"
+            "                      working picture the triangles try to match; --dither: 32 grey levels (checkerboard)\n"
             "       primitive serve --image F [--dir D] [--count N] [--pid P] [--ahead A] [--fifo FIFO] [SCREEN] [EFFORT]\n"
             "                      the generator behind run.sh: writes D/0000.pgm (the background), then for each\n"
             "                      triangle k D/kkkk.pgm (the whole screen) and D/kkkk-X-Y.pgm (only the triangle, at\n"
-            "                      X,Y), at most A (1) steps beyond the step in D/shown, and \"F k\" lines to FIFO\n"
+            "                      X,Y), at most A (1) steps beyond the step in D/shown, and \"F k\" lines to FIFO;\n"
+            "                      in 32 grey levels while D/dither holds 1\n"
             "       SCREEN: --width W --height H (default: D/view, else 758 1014)\n"
             "       EFFORT: --size PX (256, the working picture's longer side) --candidates N (1000) --age N (100)\n"
             "               --runs N (4) --alpha A (128) --seed S (default: the time)\n"
@@ -42,6 +43,14 @@ static const char *opt(int argc, char **argv, const char *name, const char *def)
         if (strcmp(argv[i], name) == 0)
             return argv[i + 1];
     return def;
+}
+
+static int has_flag(int argc, char **argv, const char *name)
+{
+    for (int i = 1; i < argc; i++)
+        if (strcmp(argv[i], name) == 0)
+            return 1;
+    return 0;
 }
 
 static int opt_int(int argc, char **argv, const char *name, int def, int lo, int hi)
@@ -191,7 +200,8 @@ static int render(int argc, char **argv)
     if (count > 0)
         printf("%d triangles in %.1f s, %.2f s each\n", count, t2 - t1, (t2 - t1) / count);
     int rc = 0;
-    if (gray_write_pgm(&p.screen.img, out, 0, 0, sw, sh) != 0) {
+    int dither = has_flag(argc, argv, "--dither");
+    if ((dither ? gray_write_pgm_dithered : gray_write_pgm)(&p.screen.img, out, 0, 0, sw, sh) != 0) {
         printf("cannot write %s\n", out);
         rc = 1;
     }
@@ -199,13 +209,30 @@ static int render(int argc, char **argv)
     return rc;
 }
 
-// Writes rows and columns of the screen through a temporary file and rename, so run.sh never sees half of it.
-static int put_pgm(const Gray *g, const char *dir, const char *name, int x, int y, int w, int h)
+// Writes rows and columns of the screen through a temporary file and rename, so run.sh never sees half of it; with
+// dither in 32 levels (see gray_write_pgm_dithered).
+static int put_pgm(const Gray *g, const char *dir, const char *name, int x, int y, int w, int h, int dither)
 {
     char tmp[512], path[512];
     snprintf(tmp, sizeof tmp, "%s/.tmp.pgm", dir);
     snprintf(path, sizeof path, "%s/%s", dir, name);
-    return gray_write_pgm(g, tmp, x, y, w, h) == 0 && rename(tmp, path) == 0 ? 0 : -1;
+    int rc = dither ? gray_write_pgm_dithered(g, tmp, x, y, w, h) : gray_write_pgm(g, tmp, x, y, w, h);
+    return rc == 0 && rename(tmp, path) == 0 ? 0 : -1;
+}
+
+// DIR/dither: 1 (32 levels) or 0; run.sh changes it from the menu. Missing: 0.
+static int read_dither(const char *dir)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/dither", dir);
+    FILE *f = fopen(path, "r");
+    int d = 0;
+    if (f) {
+        if (fscanf(f, "%d", &d) != 1)
+            d = 0;
+        fclose(f);
+    }
+    return d != 0;
 }
 
 // "F k" into the viewer's event FIFO, if it is there and someone reads it (non-blocking, one short write: atomic).
@@ -270,7 +297,7 @@ static int serve(int argc, char **argv)
     int (*boxes)[4] = calloc((size_t)count + 1, sizeof *boxes);     // where each step's crop went, for deleting it
     char name[64], path[512], stop[512];
     snprintf(stop, sizeof stop, "%s/stop", dir);
-    if (!boxes || put_pgm(&p.screen.img, dir, "0000.pgm", 0, 0, sw, sh) != 0) {
+    if (!boxes || put_pgm(&p.screen.img, dir, "0000.pgm", 0, 0, sw, sh, read_dither(dir)) != 0) {
         snprintf(path, sizeof path, "cannot write %s/0000.pgm", dir);
         fail(dir, path);
         return 1;
@@ -298,16 +325,17 @@ static int serve(int argc, char **argv)
             k++;
             int *b = boxes[k];
             picture_step(&p, k, b);
+            int dither = read_dither(dir);
             // The whole screen first: run.sh takes the crop's arrival to mean that both are there.
             snprintf(name, sizeof name, "%04d.pgm", k);
-            rc = put_pgm(&p.screen.img, dir, name, 0, 0, sw, sh);
+            rc = put_pgm(&p.screen.img, dir, name, 0, 0, sw, sh, dither);
             if (b[2] <= b[0]) {     // off screen: a 1-pixel crop, so run.sh still finds a file for this step
                 b[0] = b[1] = 0;
                 b[2] = b[3] = 1;
             }
             if (rc == 0) {
                 snprintf(name, sizeof name, "%04d-%d-%d.pgm", k, b[0], b[1]);
-                rc = put_pgm(&p.screen.img, dir, name, b[0], b[1], b[2] - b[0], b[3] - b[1]);
+                rc = put_pgm(&p.screen.img, dir, name, b[0], b[1], b[2] - b[0], b[3] - b[1], dither);
             }
             if (rc != 0) {
                 snprintf(path, sizeof path, "cannot write %s/%s", dir, name);

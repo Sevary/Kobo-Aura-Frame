@@ -147,3 +147,31 @@ int gray_write_pgm(const Gray *g, const char *path, int x, int y, int w, int h)
         fwrite(g->px + (size_t)(y + r) * g->w + x, 1, w, f);
     return fclose(f) == 0 ? 0 : -1;
 }
+
+int gray_write_pgm_dithered(const Gray *g, const char *path, int x, int y, int w, int h)
+{
+    // For each grey: the panel grey on even and on odd squares of the checkerboard.
+    uint8_t even[256], odd[256];
+    for (int v = 0; v < 256; v++) {
+        int l = (v * 31 + 127) / 255;       // nearest of 32 levels
+        even[v] = (uint8_t)(l / 2 * 17);
+        odd[v] = (uint8_t)((l + 1) / 2 * 17);
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return -1;
+    uint8_t *row = malloc(w);
+    if (!row) {
+        fclose(f);
+        return -1;
+    }
+    fprintf(f, "P5\n%d %d\n255\n", w, h);
+    for (int r = 0; r < h; r++) {
+        const uint8_t *src = g->px + (size_t)(y + r) * g->w + x;
+        for (int c = 0; c < w; c++)
+            row[c] = ((x + c + y + r) & 1) ? odd[src[c]] : even[src[c]];
+        fwrite(row, 1, w, f);
+    }
+    free(row);
+    return fclose(f) == 0 ? 0 : -1;
+}

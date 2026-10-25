@@ -59,10 +59,13 @@ list_prev "$TRI_TIME_VALUES" 3s; eq "before 3s (from the environment)" "$L_VAL" 
 list_next "$TRI_TIME_VALUES" 3s; eq "after 3s" "$L_VAL" 5s
 list_next "$KEEP_IMAGE_VALUES" 20min; eq "keep after 20min" "$L_VAL" 1h
 list_next "$TRIANGLES_VALUES" 60; eq "triangles after 60" "$L_VAL" 120
+list_next "$TRIANGLES_VALUES" 240; eq "triangles after 240" "$L_VAL" 300
+list_next "$TRIANGLES_VALUES" 360; eq "triangles after 360" "$L_VAL" 420
+ok "420 is the most" '! list_next "$TRIANGLES_VALUES" 420'
 
 # ---- settings.ini: CRLF, comments, unknown keys, bad values; the environment wins
 SETTINGS_FILE="$BASE/settings.ini"
-printf '[Primitive]\r\nTRI_TIME = 1min\r\n# comment\r\nTRIANGLES=60\r\nKEEP_IMAGE=13h\r\nFOO=1\r\nTIMEOUT=7d\r\nCLOCK=On\r\nPOWER_SAVE=$(touch %s/pwned)\r\n' "$T" > "$SETTINGS_FILE"
+printf '[Primitive]\r\nTRI_TIME = 1min\r\n# comment\r\nTRIANGLES=60\r\nKEEP_IMAGE=13h\r\nDITHER=On\r\nFOO=1\r\nTIMEOUT=7d\r\nCLOCK=On\r\nPOWER_SAVE=$(touch %s/pwned)\r\n' "$T" > "$SETTINGS_FILE"
 ENV_SET=" TIMEOUT"
 TIMEOUT=2h
 load_settings
@@ -71,12 +74,14 @@ eq "TRIANGLES from settings.ini" "$TRIANGLES" 60
 eq "bad KEEP_IMAGE keeps config.sh's" "$KEEP_IMAGE" 4h
 eq "environment wins over settings.ini" "$TIMEOUT" 2h
 eq "CLOCK" "$CLOCK" On
+eq "DITHER from settings.ini" "$DITHER" On
+TRIANGLES=420
 eq "a command in settings.ini is not run" "$(ls "$T" | grep -c pwned)" 0
 eq "POWER_SAVE keeps config.sh's" "$POWER_SAVE" Off
 save_settings
 saved=$SETTINGS_FILE
 [ -f "$SETTINGS_FILE.tmp" ] && saved=$SETTINGS_FILE.tmp    # BusyBox for Windows: the file was still open, no rename
-eq "saved settings.ini" "$(tr '\n' ' ' < "$saved")" "[Primitive] TRI_TIME=1min TRIANGLES=60 KEEP_IMAGE=4h TIMEOUT=7d CLOCK=On POWER_SAVE=Off "
+eq "saved settings.ini" "$(tr '\n' ' ' < "$saved")" "[Primitive] TRI_TIME=1min TRIANGLES=420 KEEP_IMAGE=4h DITHER=On TIMEOUT=7d CLOCK=On POWER_SAVE=Off "
 
 # ---- check_settings: durations from the environment for tests, bad values fall back
 LANDSCAPE_ROT=CW
@@ -178,7 +183,7 @@ eq "and says why" "$EXIT_MSG" "No portrait images in .adds/Primitive/images. Ret
 : > "$IMAGES"
 eq "no images at all" "$(image_count Landscape)" 0
 
-# ---- triangles: every one, the last one too, only as its box without a flash; then keep
+# ---- triangles: every one only as its box without a flash; the finished picture with a flash; then keep
 FBV=
 CLOCK=Off
 IMG_COUNT=3
@@ -209,7 +214,8 @@ echo x > "$GEN_DIR/0003-5-6.pgm"
 : > "$T/fbink"
 before=$(date +%s)
 next_triangle
-eq "last triangle: only its box too, no full refresh" "$(cat "$T/fbink")" "fbink -q -W GL16 -a -g file=$GEN_DIR/0003-5-6.pgm,x=5,y=6"
+eq "last triangle: its box, then the finished picture with one full flashing refresh" "$(tr '\n' '|' < "$T/fbink")" \
+    "fbink -q -W GL16 -a -g file=$GEN_DIR/0003-5-6.pgm,x=5,y=6|fbink -q -W GC16 -a -f -g file=$GEN_DIR/0003.pgm|"
 eq "then the keep phase" "$PHASE" keep
 ok "kept for KEEP_S" '[ $((KEEP_UNTIL - before)) -ge 600 ] && [ $((KEEP_UNTIL - before)) -le 601 ]'
 eq "triangles counted" "$TOTAL" 3
@@ -268,6 +274,14 @@ ok "power-saving off: never" '! can_sleep'
 K=-1
 POWER_SAVE=On
 ok "not before the background is shown" '! can_sleep'
+
+# ---- dithering: the setting reaches the generator at the start and on a change
+DITHER=Off
+write_dither
+eq "dither off" "$(cat "$GEN_DIR/dither")" 0
+DITHER=On
+apply_setting DITHER
+eq "dither on from the menu" "$(cat "$GEN_DIR/dither")" 1
 
 # ---- an image the generator can't read: the next one, or the end if none of this orientation can be read
 echo "600 800" > "$IMAGE_DIR/p1.jpg"

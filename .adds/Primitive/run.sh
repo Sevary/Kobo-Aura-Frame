@@ -37,13 +37,14 @@ fi
 
 # The settings the menu changes. Their values come from config.sh, then settings.ini (written by the menu); a setting
 # already in the environment wins over both (for tests).
-SETTINGS="TRI_TIME TRIANGLES KEEP_IMAGE TIMEOUT CLOCK POWER_SAVE ORIENTATION"
+SETTINGS="TRI_TIME TRIANGLES KEEP_IMAGE DITHER TIMEOUT CLOCK POWER_SAVE ORIENTATION"
 TRI_TIME_VALUES="fast 1s 5s 10s 15s 30s 1min 2min 5min 10min 30min"
-TRIANGLES_VALUES="30 60 120 180 240"
+TRIANGLES_VALUES="30 60 120 180 240 300 360 420"
 KEEP_IMAGE_VALUES="1h 2h 4h 12h 24h"
 TIMEOUT_VALUES="1h 2h 4h 12h 24h 7d 30d inf"
 CLOCK_VALUES="Off On"
 POWER_SAVE_VALUES="Off On"
+DITHER_VALUES="Off On"
 ORIENTATION_VALUES="Portrait Landscape"
 SETTINGS_FILE="$BASE/settings.ini"
 ENV_SET=
@@ -410,6 +411,7 @@ apply_setting() {
             [ "$PHASE" = keep ] && KEEP_UNTIL=$((DRAWN_AT + KEEP_S))
             ;;
         TIMEOUT) TIMEOUT_S=$(to_seconds "$TIMEOUT") ;;
+        DITHER) [ -d "$GEN_DIR" ] && write_dither ;;     # from the generator's next step on
     esac
 }
 
@@ -506,7 +508,7 @@ bar_geometry() {
 # The menu: a black panel right below the controls row, font MENU_SIZE. A blank line on top, then per item its line
 # and a blank line; an item's hit area is its two lines, centred on its text. A setting's line is its label on the
 # left and its value on the right, "< 15min >", without "<" at the first value and ">" at the last.
-MENU_ITEMS="next flip TRI_TIME TRIANGLES KEEP_IMAGE TIMEOUT CLOCK POWER_SAVE"
+MENU_ITEMS="next flip TRI_TIME TRIANGLES KEEP_IMAGE DITHER TIMEOUT CLOCK POWER_SAVE"
 menu_geometry() {
     MENU_GW=$((glyphWidth * MENU_SIZE))
     MENU_GH=$((glyphHeight * MENU_SIZE))
@@ -589,6 +591,7 @@ menu_row_text() {
                 TRI_TIME) label="Draw every:" ;;
                 TRIANGLES) label="Triangles:" ;;
                 KEEP_IMAGE) label="Keep image:" ;;
+                DITHER) label="Dither:" ;;
                 TIMEOUT) label="Timeout:" ;;
                 CLOCK) label="Show clock:" ;;
                 POWER_SAVE) label="Power-Saving:" ;;
@@ -795,7 +798,8 @@ start_image() {
     PHASE=draw
     WAITING=
     write_shown
-    log "image: $1, $IMG_COUNT triangles, one every $TRI_TIME"
+    write_dither
+    log "image: $1, $IMG_COUNT triangles, one every $TRI_TIME, dither $DITHER"
     gen_out=/dev/null
     [ -n "$LOG_ON" ] && gen_out=$LOG
     gen_nice=
@@ -817,6 +821,13 @@ stop_generator() {
 }
 
 # Tells the generator the screen's size (after fb_setup).
+# Tells the generator whether to write 32 grey levels (DITHER=On: a checkerboard between the panel's 16) or 16.
+write_dither() {
+    d=0
+    [ "$DITHER" = On ] && d=1
+    echo "$d" > "$GEN_DIR/dither.tmp" && mv -f "$GEN_DIR/dither.tmp" "$GEN_DIR/dither"
+}
+
 write_view() {
     echo "$FB_W $FB_H" > "$GEN_DIR/view.tmp" && mv -f "$GEN_DIR/view.tmp" "$GEN_DIR/view"
 }
@@ -851,8 +862,9 @@ show_background() {
 }
 
 # The next triangle: only its box, a partial update without a flash; the picture is never refreshed as a whole while
-# it is drawn (the next image's background clears any ghosting). After the last one the image is kept for KEEP_IMAGE.
-# Returns 1 if the generator isn't done with it yet (the main loop tries again on its "F" event or the next second).
+# it is drawn. Once the last one is in, the whole finished picture gets one full flashing refresh, and it is kept for
+# KEEP_IMAGE. Returns 1 if the generator isn't done with it yet (the main loop tries again on its "F" event or the
+# next second).
 next_triangle() {
     k=$((K + 1))
     if ! crop_file "$k"; then
@@ -872,6 +884,7 @@ next_triangle() {
     write_shown
     TOTAL=$((TOTAL + 1))
     if [ "$K" -ge "$IMG_COUNT" ]; then
+        show_frame "$CUR" 1
         PHASE=keep
         DRAWN_AT=$(date +%s)
         KEEP_UNTIL=$((DRAWN_AT + KEEP_S))

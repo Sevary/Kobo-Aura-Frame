@@ -4,8 +4,10 @@
 # value that isn't one of the allowed ones, keeps the value from here.
 : "${TRI_TIME:=10s}"       # fast 1s 5s 10s 15s 30s 1min 2min 5min 10min 30min: time per triangle, on the clock
                            # (fast: each one as soon as it is found)
-: "${TRIANGLES:=120}"      # 30 60 120 180 240: triangles per image (a change applies to the next image)
+: "${TRIANGLES:=120}"      # 30 60 120 180 240 300 360 420: triangles per image (a change applies to the next image)
 : "${KEEP_IMAGE:=4h}"      # 1h 2h 4h 12h 24h: how long a finished image stays before the next one starts
+: "${DITHER:=Off}"         # Off On: 32 grey levels instead of the panel's 16, the odd ones as a fine checkerboard of
+                           # their two neighbours (applies from the next triangle on; the final refresh shows it all)
 : "${TIMEOUT:=inf}"        # 1h 2h 4h 12h 24h 7d 30d inf: back to Nickel this long after the start
 : "${CLOCK:=Off}"          # Off On: the time in black at the top left while the bar is hidden
 : "${POWER_SAVE:=Off}"     # Off On: sleep between triangles and while an image is kept (see below)
@@ -16,7 +18,7 @@
 # end of KEEP_IMAGE go on in alphabetical order.
 
 # Drawing: each new image starts with one full flashing refresh (its background); its triangles are then only added
-# as partial updates of their boxes, never with a full refresh.
+# as partial updates of their boxes, and the finished picture gets one more full flashing refresh.
 : "${BAR_SECONDS:=10}"     # how long the control bar stays after a tap
 
 # Generator (bin/primitive serve): how hard it searches for each triangle (fogleman/primitive's -r, n, age, m, -a).

@@ -121,10 +121,13 @@ step "menu: draw every fast -> 1s, triangles 30 -> 60"
 tap 379 600; tap 480 60
 tap 640 242; wait_log "menu: TRI_TIME fast -> 1s" 10
 tap 640 306; wait_log "menu: TRIANGLES 30 -> 60" 10
+tap 640 434; wait_log "menu: DITHER Off -> On" 10
+[ "$(cat /tmp/primitive/dither 2>/dev/null)" = 1 ] && echo "   ok: the generator was told to dither" ||
+    { echo "   FAIL: /tmp/primitive/dither is not 1"; fails=$((fails + 1)); }
 step "flip to landscape: the next landscape image"
 tap 100 178; wait_log "menu: flip" 10
 wait_log "screen CW" 10
-wait_log "image: .*(A land|C square).*, 60 triangles, one every 1s" 30
+wait_log "image: .*(A land|C square).*, 60 triangles, one every 1s, dither On" 30
 wait_log "background shown" 120 4
 wait_log "triangle 3 of 60" 60
 step "exit with X (landscape bar: X from x 864)"
@@ -136,10 +139,13 @@ wait $RUN
 step "screen updates"
 crops=$(grep -c -- '-W GL16 -a -g file=/tmp/primitive/[0-9]*-[0-9]*-[0-9]*.pgm,x=[0-9]*,y=[0-9]*$' "$T/fbink.log")
 flashes=$(grep -c -- ' -f -g file=/tmp/primitive/0000.pgm$' "$T/fbink.log")
-others=$(grep -- ' -f ' "$T/fbink.log" | grep -c -v -- ' -f -g file=/tmp/primitive/0000.pgm$')
-echo "   $crops triangle boxes without a flash, $flashes backgrounds with a flash, $others other flashes"
-# Every image starts with one flash (start, after the keep, Next, Flip); its triangles never flash.
-[ "$crops" -ge 30 ] && [ "$flashes" -eq 4 ] && [ "$others" -eq 0 ] || { echo "   FAIL: screen updates"; fails=$((fails + 1)); }
+finished=$(grep -c -- ' -f -g file=/tmp/primitive/0030.pgm$' "$T/fbink.log")
+others=$(grep -- ' -f ' "$T/fbink.log" | grep -v -c -- ' -f -g file=/tmp/primitive/00[03]0.pgm$')
+echo "   $crops triangle boxes without a flash, $flashes backgrounds and $finished finished picture with a flash, $others other flashes"
+# Every image starts with one flash (start, after the keep, Next, Flip) and the one drawn to the end finishes with one;
+# its triangles never flash.
+[ "$crops" -ge 30 ] && [ "$flashes" -eq 4 ] && [ "$finished" -eq 1 ] && [ "$others" -eq 0 ] ||
+    { echo "   FAIL: screen updates"; fails=$((fails + 1)); }
 grep -a -E "cannot|error" "$LOG" | head -3
 for f in /tmp/primitive /tmp/primitive.fifo /tmp/primitive.pid /tmp/primitive.images; do
     [ -e "$f" ] && { echo "   FAIL: $f left behind"; fails=$((fails + 1)); }
