@@ -875,7 +875,7 @@ stop_generator() {
 }
 
 # Tells the generator the screen's size (after fb_setup).
-# Tells the generator whether to write 32 grey levels (DITHER=On: a checkerboard between the panel's 16) or 16.
+# Tells the generator whether to write 31 grey levels (DITHER=On: a checkerboard between the panel's 16) or 16.
 write_dither() {
     d=0
     [ "$DITHER" = On ] && d=1

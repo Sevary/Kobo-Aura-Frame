@@ -24,7 +24,7 @@ void gray_free(Gray *g);
 
 // Writes columns [x, x + w) and rows [y, y + h) of g as a binary PGM (P5, which fbink shows). Returns 0 on success.
 int gray_write_pgm(const Gray *g, const char *path, int x, int y, int w, int h);
-// The same in 32 grey levels for a 16-level panel: every pixel goes to the nearest of 32 levels; the even ones are the
+// The same in 31 grey levels for a 16-level panel: every pixel goes to the nearest of 31 levels; the even ones are the
 // panel's own greys (0, 17, ... 255), an odd one is a checkerboard of its two neighbours. The checkerboard follows g's
 // coordinates, so a part written at x, y matches the whole image around it.
 int gray_write_pgm_dithered(const Gray *g, const char *path, int x, int y, int w, int h);

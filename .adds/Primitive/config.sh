@@ -6,7 +6,7 @@
                            # (fast: each one as soon as it is found)
 : "${TRIANGLES:=120}"      # 30 60 120 180 240 300 360 420: triangles per image (a change applies to the next image)
 : "${KEEP_IMAGE:=4h}"      # 10min 30min 1h 2h 4h 12h 24h: how long a finished image stays before the next one starts
-: "${DITHER:=Off}"         # Off On: 32 grey levels instead of the panel's 16, the odd ones as a fine checkerboard of
+: "${DITHER:=Off}"         # Off On: 31 grey levels instead of the panel's 16, the odd ones as a fine checkerboard of
                            # their two neighbours (applies from the next triangle on; the final refresh shows it all)
 : "${TIMEOUT:=inf}"        # 1h 2h 4h 12h 24h 7d 30d inf: back to Nickel this long after the start
 : "${CLOCK:=Off}"          # Off On: the time at the top left while the bar is hidden (dark or light, by the picture)

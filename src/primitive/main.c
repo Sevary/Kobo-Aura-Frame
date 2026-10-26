@@ -23,12 +23,12 @@ static int usage(void)
             "       primitive info FILE...   print \"W H FILE\" for every image it can read (upright, after EXIF)\n"
             "       primitive render --image F [--count N] [--out file.pgm] [--target file.pgm] [--dither] [SCREEN] [EFFORT]\n"
             "                      the whole picture at once, with the time per triangle; --target also writes the\n"
-            "                      working picture the triangles try to match; --dither: 32 grey levels (checkerboard)\n"
+            "                      working picture the triangles try to match; --dither: 31 grey levels (checkerboard)\n"
             "       primitive serve --image F [--dir D] [--count N] [--pid P] [--ahead A] [--fifo FIFO] [SCREEN] [EFFORT]\n"
             "                      the generator behind run.sh: writes D/0000.pgm (the background), then for each\n"
             "                      triangle k D/kkkk.pgm (the whole screen) and D/kkkk-X-Y.pgm (only the triangle, at\n"
             "                      X,Y), at most A (1) steps beyond the step in D/shown, and \"F k\" lines to FIFO;\n"
-            "                      in 32 grey levels while D/dither holds 1\n"
+            "                      in 31 grey levels while D/dither holds 1\n"
             "       SCREEN: --width W --height H (default: D/view, else 758 1014)\n"
             "       EFFORT: --size PX (256, the working picture's longer side) --candidates N (1000) --age N (100)\n"
             "               --runs N (4) --alpha A (128) --seed S (default: the time)\n"
@@ -213,7 +213,7 @@ static int render(int argc, char **argv)
 }
 
 // Writes rows and columns of the screen through a temporary file and rename, so run.sh never sees half of it; with
-// dither in 32 levels (see gray_write_pgm_dithered).
+// dither in 31 levels (see gray_write_pgm_dithered).
 static int put_pgm(const Gray *g, const char *dir, const char *name, int x, int y, int w, int h, int dither)
 {
     char tmp[512], path[512];
@@ -223,7 +223,7 @@ static int put_pgm(const Gray *g, const char *dir, const char *name, int x, int 
     return rc == 0 && rename(tmp, path) == 0 ? 0 : -1;
 }
 
-// DIR/dither: 1 (32 levels) or 0; run.sh changes it from the menu. Missing: 0.
+// DIR/dither: 1 (31 levels) or 0; run.sh changes it from the menu. Missing: 0.
 static int read_dither(const char *dir)
 {
     char path[512];

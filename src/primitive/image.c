@@ -153,7 +153,7 @@ int gray_write_pgm_dithered(const Gray *g, const char *path, int x, int y, int w
     // For each grey: the panel grey on even and on odd squares of the checkerboard.
     uint8_t even[256], odd[256];
     for (int v = 0; v < 256; v++) {
-        int l = (v * 31 + 127) / 255;       // nearest of 32 levels
+        int l = (v * 30 + 127) / 255;       // nearest of 31 levels: 0 (black) to 30 (white)
         even[v] = (uint8_t)(l / 2 * 17);
         odd[v] = (uint8_t)((l + 1) / 2 * 17);
     }
