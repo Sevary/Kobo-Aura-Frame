@@ -8,7 +8,7 @@ fogleman/primitive rebuilds a photo from geometric shapes, one at a time. Each n
 - When the triangles are done, the finished picture stays on screen for a while.
 - Then the next photo starts.
 
-The Kobo Aura Shan Shui project (`../shanshui`, below **SSI**) already solves everything around the drawing, and we reuse it:
+The Kobo Aura Shan Shui project (`../ShanShui`, below **SSI**) already solves everything around the drawing, and we reuse it:
 
 - stopping and restarting Nickel
 - input, the two-row bar, the menu and `settings.ini`
@@ -167,7 +167,7 @@ Notes on the settings:
 ## 4. Documentation
 
 - **`PRIMITIVE-PLAN.md`** in the repo: this plan, updated with results as phases finish (like `SHANSHUI-PLAN.md`).
-- **`HANDOFF.md`:**
+- **`README.md`:**
   - layout, deploy steps and device facts (copied from SSI's where they still apply)
   - the gotchas that still apply: `-V` in CW, `--` before texts that start with `-`, `read -t`, never SIGKILL Nickel, LF line endings
   - image hints: JPEG or PNG, at most about 12 MP; portrait and landscape images go in the same folder
@@ -214,6 +214,6 @@ Steps 1-6 are done; the emulator gate passed. Not yet on the Kobo (step 7). As b
 - `serve` writes `error` when it can't read the image; `run.sh` then goes on to the next one, and returns to Nickel if no image of the orientation can be read. It also treats a generator that died while drawing as a failed image (`gen_alive` reads `/proc/PID/stat`: the shell doesn't reap it).
 - With power-saving and the clock on, the Kobo wakes every minute to update the clock, so the clock is never stale and is no longer greyed out in the menu.
 - Taps outside the bar only show or hide it; SSI's left/right quarters and holds are gone.
-- Tests: `tools/test-run.sh` (295 checks, BusyBox ash) and `tools/test-viewer.sh` (a whole session on a fake Kobo with the generator in the emulator) pass. See `HANDOFF.md`.
+- Tests: `tools/test-run.sh` (295 checks, BusyBox ash) and `tools/test-viewer.sh` (a whole session on a fake Kobo with the generator in the emulator) pass. See `README.md`.
 
-On the Kobo (2026-10-25): deployed and running. Triangle boxes match the whole-screen frames pixel for pixel in portrait and landscape; menu, Next, Flip and the settings work by taps. Changed after the first run: the generator polls `shown` every 0.1 s instead of 0.5 s ("fast" 0.85 → 0.45 s per triangle), and every new image's background is drawn with a full flashing refresh of the whole screen (`fbink -c -f`), because parts of the old screen showed through. Details in `HANDOFF.md`.
+On the Kobo (2026-10-25): deployed and running. Triangle boxes match the whole-screen frames pixel for pixel in portrait and landscape; menu, Next, Flip and the settings work by taps. Changed after the first run: the generator polls `shown` every 0.1 s instead of 0.5 s ("fast" 0.85 → 0.45 s per triangle), and every new image's background is drawn with a full flashing refresh of the whole screen (`fbink -c -f`), because parts of the old screen showed through. Details in `README.md`.

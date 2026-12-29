@@ -1,5 +1,7 @@
 # How other Kobo apps take over the screen
 
+> The `.adds/landscape` viewer mentioned here was removed after this was written; Git history up to `71dd3ef` has it.
+
 This page records what KOReader and vlasovsoft (copies taken from the device into `Others/`) do on the Kobo Aura (1st gen, N514, codename *phoenix*). It was written on 2026-10-23, before the ShanShui app; "This project" means the `.adds/landscape` viewer. It covers how they:
 
 - start
@@ -175,7 +177,7 @@ vlasovsoft never restores the framebuffer depth or rotation, because Nickel or t
 
 v1.25.0 is still the newest tagged FBInk release; KOReader builds FBInk from Git instead. The newer commits are mostly library work: RGB pixel-order handling, image-drawing refactoring, new public get/put wrappers, new device IDs and the separate `libfbink_input` library. Both `fbink` and both `fbdepth` binaries accept exactly the same command-line options (compared from the help text). So the shell scripts gain nothing from the newer build.
 
-KOReader's `fbink` and `fbdepth` are proven on this exact Aura (`crash.log`). **Tested later on the device: KOReader's `fbink` is not a drop-in replacement.** It is built without image support ("Image support is disabled in this FBInk build!"), so it can't show the frames, and it has the same wrong landscape origin in CW (`view 1014x758 at 246,3`) as v1.25.0. The viewer stays on v1.25.0 and works around the origin with `-V` (see `HANDOFF.md`, "Gotchas").
+KOReader's `fbink` and `fbdepth` are proven on this exact Aura (`crash.log`). **Tested later on the device: KOReader's `fbink` is not a drop-in replacement.** It is built without image support ("Image support is disabled in this FBInk build!"), so it can't show the frames, and it has the same wrong landscape origin in CW (`view 1014x758 at 246,3`) as v1.25.0. The viewer stays on v1.25.0 and works around the origin with `-V` (see `README.md`, "Gotchas").
 
 Only `lib/libfbink.so.1` is kept: the `fbink` binary loads just that one.
 

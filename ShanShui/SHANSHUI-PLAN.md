@@ -1,5 +1,7 @@
 # Plan: Shan Shui generated on the Kobo (`.adds/ShanShui`)
 
+> The `.adds/landscape` viewer mentioned here was removed after this was written; Git history up to `71dd3ef` has it.
+
 ## Context
 
 `.adds/landscape` works: it shows pre-rendered PNGs, with flipping and the two-row bar. The frames come from `ssi-render/render.mjs`, which runs LingDong's generator (`shan-shui-inf-LingDong/index.html`) in Node, renders the SVG with resvg and writes PNGs. The next step is a second app, **ShanShui**, that paints the landscape on the Kobo itself: an endless, never-repeating scroll with no PC render step.
@@ -23,7 +25,7 @@ Decision (from you): **port the generator to C.**
    - Until Phase 4 it still shows PNGs from its own `frames/` folder, so it runs on day one. `frames` is already git-ignored.
 3. Create `.adds/nm/ShanShui.ini` with `Shan Shui` and `Shan Shui (log)`, in the same format as `.adds/nm/landscape.ini` but pointing to `/mnt/onboard/.adds/ShanShui/run.sh`. Test entries are added per phase.
 4. Fix `.gitattributes`. Since the rename, the `.adds/nm/landscape` rule matches nothing, so the menu files may be checked out with CRLF. Replace it with `.adds/nm/*.ini text eol=lf`.
-5. Update `HANDOFF.md`: there is an ARM compiler, and the new app exists.
+5. Update `README.md`: there is an ARM compiler, and the new app exists.
 
 ## Phase 1: toolchain and a "hello" binary on the device (done: all checks passed on the Kobo, 2026-10-23)
 
