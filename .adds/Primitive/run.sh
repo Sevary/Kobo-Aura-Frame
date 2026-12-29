@@ -37,7 +37,7 @@ fi
 
 # The settings the menu changes. Their values come from config.sh, then settings.ini (written by the menu); a setting
 # already in the environment wins over both (for tests).
-SETTINGS="TRI_TIME TRIANGLES KEEP_IMAGE DITHER TIMEOUT CLOCK POWER_SAVE ORIENTATION"
+SETTINGS="TRI_TIME TRIANGLES KEEP_IMAGE DITHER TIMEOUT CLOCK POWER_SAVE ORIENTATION IMAGE_ORDER"
 TRI_TIME_VALUES="fast 1s 5s 10s 15s 30s 1min 2min 5min 10min 30min"
 TRIANGLES_VALUES="30 60 120 180 240 300 360 420"
 KEEP_IMAGE_VALUES="10min 30min 1h 2h 4h 12h 24h"
@@ -46,6 +46,7 @@ CLOCK_VALUES="Off On"
 POWER_SAVE_VALUES="Off On"
 DITHER_VALUES="Off On"
 ORIENTATION_VALUES="Portrait Landscape"
+IMAGE_ORDER_VALUES="Alphabetical Random Date"
 SETTINGS_FILE="$BASE/settings.ini"
 ENV_SET=
 for k in $SETTINGS; do
@@ -386,6 +387,7 @@ check_settings() {
             KEEP_IMAGE) d=4h ;;
             TIMEOUT) d=inf ;;
             ORIENTATION) d=Portrait ;;
+            IMAGE_ORDER) d=Alphabetical ;;
             *) d=Off ;;
         esac
         log "settings: $k='$v' is not one of: $list; using $d"
@@ -792,7 +794,25 @@ scan_images() {
     if [ $# -eq 0 ]; then
         : > "$IMAGES"
     else
-        "$PRIMITIVE" info "$@" 2> /dev/null | sort -f -k3 > "$IMAGES"
+        # The order of the list is the order of the show (pick_image goes down it). Alphabetical: by name, ignoring case.
+        # Date: newest file first (the file's modification time; ls -t). Random: shuffled once, now, so nothing repeats
+        # until the whole list has been shown.
+        "$PRIMITIVE" info "$@" 2> /dev/null > "$IMAGES.raw"
+        case "${IMAGE_ORDER:-Alphabetical}" in
+            Random)
+                awk -v seed="$(date +%s)" 'BEGIN { srand(seed) } { printf "%.9f\t%s\n", rand(), $0 }' "$IMAGES.raw" |
+                    sort -n -k1,1 | cut -f2- > "$IMAGES"
+                ;;
+            Date)
+                ls -1t "$@" > "$IMAGES.rank" 2> /dev/null
+                awk -F'\t' 'NR == FNR { rank[$0] = NR; next }
+                    { p = $0; sub(/^[0-9]+ [0-9]+ /, "", p); printf "%d\t%s\n", (p in rank) ? rank[p] : 999999, $0 }' \
+                    "$IMAGES.rank" "$IMAGES.raw" | sort -n -k1,1 | cut -f2- > "$IMAGES"
+                rm -f "$IMAGES.rank"
+                ;;
+            *) sort -f -k3 "$IMAGES.raw" > "$IMAGES" ;;
+        esac
+        rm -f "$IMAGES.raw"
     fi
     log "images: $# files, $(image_count Portrait) portrait, $(image_count Landscape) landscape"
 }
@@ -804,12 +824,13 @@ image_count() {
 }
 
 # pick_image [random]: sets PICK to the next image for ORIENTATION: the first after CUR_IMAGE in the list (which may be
-# of the other orientation, after a flip), wrapping round; with "random", or if there is no CUR_IMAGE, a random one.
-# Returns 1 if there is none. The current image goes through the environment: awk -v would treat backslashes in a file
-# name as escapes.
+# of the other orientation, after a flip), wrapping round; with "random", a random one. Without a CUR_IMAGE (the first
+# pick of a run): a random one if IMAGE_ORDER is Alphabetical, else the first of the list (the newest, or the first of
+# the shuffle). Returns 1 if there is none. The current image goes through the environment: awk -v would treat
+# backslashes in a file name as escapes.
 pick_image() {
     rnd=$1
-    [ -n "$CUR_IMAGE" ] || rnd=random
+    [ -n "$CUR_IMAGE" ] || [ "${IMAGE_ORDER:-Alphabetical}" != Alphabetical ] || rnd=random
     PICK=$(PICK_CUR=$CUR_IMAGE awk -v want="$ORIENTATION" -v rnd="$rnd" -v seed="$(date +%s)" '
         BEGIN { cur = ENVIRON["PICK_CUR"] }
         {
@@ -995,10 +1016,11 @@ can_sleep() {
     else
         WAKE_AT=$KEEP_UNTIL
     fi
-    # The timeout if it comes first; at most 65000 s ahead (the Aura's RTC can't take alarms more than 18 h ahead).
+    # The timeout if it comes first; at most SLEEP_MAX_S ahead, so the battery is checked now and then (the loop does it
+    # on waking; the Aura's RTC can't take alarms more than 18 h ahead anyway).
     [ "$TIMEOUT_S" -gt 0 ] && [ $((START + TIMEOUT_S)) -lt "$WAKE_AT" ] && WAKE_AT=$((START + TIMEOUT_S))
-    [ $((WAKE_AT - NOW)) -gt 65000 ] && WAKE_AT=$((NOW + 65000))
-    [ $((WAKE_AT - NOW)) -ge 6 ]        # going to sleep takes 3-4 s; stay awake for a shorter wait
+    [ $((WAKE_AT - NOW)) -gt "$SLEEP_MAX_S" ] && WAKE_AT=$((NOW + SLEEP_MAX_S))
+    [ $((WAKE_AT - NOW)) -ge 8 ]        # going to sleep takes 3-4 s; stay awake for a shorter wait
 }
 
 # wake_active [L]: the user is here (a tap or a button): light back to their level (with L, the light button: on,
@@ -1037,8 +1059,15 @@ go_sleep() {
     msleep 1000
     NOW=$(date +%s)
     t=$WAKE_AT
+    # Never go to sleep on a low battery: leave instead (the main loop checks EXIT_NOW).
+    if battery_low; then
+        log "battery at ${BAT_PCT}% (${BAT_STATUS:-?}), returning to Nickel instead of sleeping"
+        EXIT_MSG="Battery low (${BAT_PCT}%). Returning to Kobo..."
+        EXIT_NOW=1
+        return
+    fi
     # Too close now (Wi-Fi's teardown can take seconds): stay awake; the main loop does the update or the timeout.
-    [ $((t - NOW)) -ge 4 ] || return
+    [ $((t - NOW)) -ge 6 ] || return
     if ! suspend_until "$t"; then
         SLEEP_RETRY_AT=$(($(date +%s) + 10))
         return
@@ -1074,8 +1103,17 @@ suspend_until() {
         return 1
     fi
     sleep 2             # KOReader: "things go awry" without a pause between the two writes
-    log "suspend: sleeping $(($1 - $(date +%s))) s"
     sync
+    # Sync can take seconds while the generator writes its files. If the alarm has gone off (or nearly) by now, suspending
+    # would sleep with no wake-up source until the battery is flat: don't.
+    left=$(($1 - $(date +%s)))
+    if [ "$left" -lt 3 ]; then
+        echo 0 > /sys/power/state-extended
+        "$PRIMITIVE" alarm off > /dev/null
+        log "suspend: alarm too close ($left s) after sync, not sleeping"
+        return 1
+    fi
+    log "suspend: sleeping $left s"
     if ! echo mem > /sys/power/state; then
         echo 0 > /sys/power/state-extended
         log "suspend: the kernel refused (mem), trying again in 10 s"
@@ -1205,7 +1243,7 @@ if [ "$(image_count "$ORIENTATION")" -eq 0 ]; then
     exit 0
 fi
 
-log "start: time per triangle $TRI_TIME, $TRIANGLES triangles, keep $KEEP_IMAGE, timeout $TIMEOUT, clock $CLOCK, power-saving $POWER_SAVE, rotation $ROTATION, touch=$TOUCH_DEV keys=$KEY_DEV"
+log "start: image order $IMAGE_ORDER, time per triangle $TRI_TIME, $TRIANGLES triangles, keep $KEEP_IMAGE, timeout $TIMEOUT, clock $CLOCK, power-saving $POWER_SAVE, rotation $ROTATION, touch=$TOUCH_DEV keys=$KEY_DEV"
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 trap : HUP           # no-op handler rather than 'ignore', so nothing we start inherits an ignored SIGHUP
@@ -1254,7 +1292,7 @@ start_watchers || exit 1
 
 # Nickel's last screen to white, quickly and without a flash, until the background brings the full refresh.
 "$FBINK" $FBV -q -k -W DU -B WHITE
-next_image random || exit 1
+next_image || exit 1
 NOW=$(date +%s)
 START=$NOW
 BAT_NEXT=$((NOW + BATTERY_CHECK))

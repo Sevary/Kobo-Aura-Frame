@@ -88,7 +88,7 @@ eq "POWER_SAVE keeps config.sh's" "$POWER_SAVE" Off
 save_settings
 saved=$SETTINGS_FILE
 [ -f "$SETTINGS_FILE.tmp" ] && saved=$SETTINGS_FILE.tmp    # BusyBox for Windows: the file was still open, no rename
-eq "saved settings.ini" "$(tr '\n' ' ' < "$saved")" "[Primitive] TRI_TIME=1min TRIANGLES=420 KEEP_IMAGE=4h DITHER=On TIMEOUT=7d CLOCK=On POWER_SAVE=Off "
+eq "saved settings.ini" "$(tr '\n' ' ' < "$saved")" "[Primitive] TRI_TIME=1min TRIANGLES=420 KEEP_IMAGE=4h DITHER=On TIMEOUT=7d CLOCK=On POWER_SAVE=Off IMAGE_ORDER=Alphabetical "
 
 # ---- check_settings: durations from the environment for tests, bad values fall back
 LANDSCAPE_ROT=CW
@@ -180,6 +180,27 @@ CUR_IMAGE="$IMAGE_DIR/b portrait.jpg"; pick_image; eq "flip after b" "${PICK##*/
 CUR_IMAGE="$IMAGE_DIR/d.JPG"; pick_image; eq "flip after d" "${PICK##*/}" "e land.jpeg"
 CUR_IMAGE="$IMAGE_DIR/e land.jpeg"; pick_image; eq "after e, wrapping" "${PICK##*/}" "A land.jpg"
 CUR_IMAGE="$IMAGE_DIR/gone.jpg"; pick_image; ok "an unknown current image: a random one" '[ -n "$PICK" ]'
+# IMAGE_ORDER Date: newest file first; the first pick is the first of the list
+names() { sed 's/^[0-9]* [0-9]* //; s|.*/||' "$IMAGES" | tr '\n' ','; }
+touch -d '2020-01-01 00:00' "$IMAGE_DIR/c.png"
+touch -d '2022-01-01 00:00' "$IMAGE_DIR/A land.jpg"
+touch -d '2021-01-01 00:00' "$IMAGE_DIR/e land.jpeg"
+touch -d '2019-01-01 00:00' "$IMAGE_DIR/b portrait.jpg"
+touch -d '2023-01-01 00:00' "$IMAGE_DIR/d.JPG"
+IMAGE_ORDER=Date; scan_images
+eq "Date order, newest first" "$(names)" "d.JPG,A land.jpg,e land.jpeg,c.png,b portrait.jpg,"
+ORIENTATION=Portrait; CUR_IMAGE=; pick_image; eq "Date: first pick is the newest" "${PICK##*/}" d.JPG
+CUR_IMAGE="$IMAGE_DIR/d.JPG"; pick_image; eq "Date: then the next older" "${PICK##*/}" c.png
+# IMAGE_ORDER Random: every image once, and the same order all the way round
+IMAGE_ORDER=Random; scan_images
+eq "Random order has every image once" "$(names | tr ',' '\n' | sort | tr '\n' ',')" "A land.jpg,b portrait.jpg,c.png,d.JPG,e land.jpeg,"
+CUR_IMAGE=; pick_image; first=$PICK
+seq1=
+for n in 1 2 3; do CUR_IMAGE=$PICK; pick_image; seq1="$seq1${PICK##*/},"; done
+eq "Random: three portrait images, then back to the first" "$PICK" "$first"
+ok "Random: no repeat within a round" '[ "$(echo "$seq1" | tr "," "\n" | sort -u | grep -c .)" -eq 3 ]'
+IMAGE_ORDER=Alphabetical; scan_images
+eq "Alphabetical again" "$(names)" "A land.jpg,b portrait.jpg,c.png,d.JPG,e land.jpeg,"
 rm "$IMAGE_DIR/b portrait.jpg" "$IMAGE_DIR/c.png" "$IMAGE_DIR/d.JPG"
 scan_images
 eq "no portrait images left" "$(image_count Portrait)" 0
@@ -340,7 +361,7 @@ AWAKE_UNTIL=$((NOW + 5))
 ok "not while the user is active" '! can_sleep'
 AWAKE_UNTIL=0
 PHASE=keep
-KEEP_UNTIL=$((NOW + 3600))
+KEEP_UNTIL=$((NOW + 1200))
 ok "keep phase: sleep" 'can_sleep'
 eq "until the next image" "$WAKE_AT" "$KEEP_UNTIL"
 START=$NOW
@@ -350,7 +371,7 @@ eq "until the timeout if it comes first" "$WAKE_AT" "$((NOW + 600))"
 TIMEOUT_S=0
 KEEP_UNTIL=$((NOW + 90000))
 can_sleep
-eq "at most 65000 s ahead" "$WAKE_AT" "$((NOW + 65000))"
+eq "at most SLEEP_MAX_S ahead" "$WAKE_AT" "$((NOW + SLEEP_MAX_S))"
 POWER_SAVE=Off
 ok "power-saving off: never" '! can_sleep'
 K=-1

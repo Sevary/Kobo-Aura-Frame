@@ -11,11 +11,15 @@
 : "${TIMEOUT:=inf}"        # 1h 2h 4h 12h 24h 7d 30d inf: back to Nickel this long after the start
 : "${CLOCK:=Off}"          # Off On: the time at the top left while the bar is hidden (dark or light, by the picture)
 : "${POWER_SAVE:=Off}"     # Off On: sleep between triangles and while an image is kept (see below)
+: "${IMAGE_ORDER:=Alphabetical}"  # Alphabetical Random Date: the order of the images (see below; not in the menu)
 # ORIENTATION (Portrait Landscape) is kept in settings.ini by Flip; without it, ROTATION below decides.
 
 # Images: images/ in this folder, JPEG, PNG, BMP, GIF or PGM. Portrait mode shows only portrait images (taller than
-# wide), landscape mode only landscape ones; square ones in both. Each start begins at a random image, Next and the
-# end of KEEP_IMAGE go on in alphabetical order.
+# wide), landscape mode only landscape ones; square ones in both. Next and the end of KEEP_IMAGE go on to the next
+# image in the order of IMAGE_ORDER, wrapping round at the end:
+#   Alphabetical  by file name, ignoring case; each start begins at a random image
+#   Random        shuffled once at each start, so no image comes twice before all have been shown
+#   Date          newest file first (the file's modification time; the date a photo was taken is not read)
 
 # Drawing: each new image starts with one full flashing refresh (its background); its triangles are then only added
 # as partial updates of their boxes, and the finished picture gets one more full flashing refresh.
@@ -69,6 +73,7 @@
 # Battery guard: at or below BATTERY_LOW percent (and not charging) the viewer doesn't start, or returns to Nickel.
 : "${BATTERY_LOW:=10}"
 : "${BATTERY_CHECK:=60}"   # seconds between checks while running
+: "${SLEEP_MAX_S:=1800}"   # power-saving: the longest single sleep; the Kobo wakes this often to check the battery
 : "${BATTERY_DIR:=}"       # /sys/class/power_supply/... (empty = mc13892_bat, the Aura's, else the first battery found)
 
 # What to do when leaving: "nickel" restarts Nickel (with a reboot if it doesn't come back), "reboot" always reboots.
