@@ -24,12 +24,9 @@ Paths are relative to `ShanShui/`.
 | `src/shanshui/` | yes | C sources. `sys/` has what the bare-metal toolchain lacks for Linux: `_start` and the raw system call (`start.S`), newlib's system interface (`syscalls.c`), the linker script (`kobo.ld`). The generator port follows `index.html` file by file: `prng.c`, `noise.c`, `shapes.c` (PolyTools, Util, stroke/blob/div/texture), `tree.c`, `mount.c`, `arch.c` (Arch and Man), `plan.c` (mountplanner, chunkloader); `js.c` holds the JavaScript semantics they rely on; `raster.c` draws; `painter.c` paints frames incrementally; `selftest.c` checks the device. |
 | `tools/build-shanshui.sh` | yes | Builds `.adds/ShanShui/bin/shanshui` with STM32CubeCLT's `arm-none-eabi-gcc` (set `ARM_GCC_BIN` to use another; `KEEP_SYMBOLS=1` for an unstripped build). |
 | `tools/kobo-run.py` | yes | Runs the Kobo binary on the PC in the Unicorn CPU emulator (`pip install unicorn`), with its own newlib, so results equal the device's; about the device's speed. `--profile NM.txt` counts instructions per function. Git Bash rewrites arguments that start with `/`: use relative paths with `--root`. |
-| `tools/make-reference.py` | yes | Builds the browser reference page from `index.html` (download it from [shan-shui-inf](https://github.com/LingDong-/shan-shui-inf)): it prints the same trace as `shanshui trace`, and with `render=1` saves each frame as grey PGM. Serve it from a local web server; a `file://` page can't be scripted. |
 | `tools/kobo.ps1` | yes | Remote control over Wi-Fi SSH (port 2222, key `~/.ssh/kobo_rsa`): `run`, `deploy`, `log`, `start`, `stop`, `shot`, `tap`, `hold`, `key`, `ping`; `-App ShanShui` for this app. |
-| `tools/compare-frames.py` | yes | Difference statistics and a three-row picture (C, browser, difference) of two frames. Needs Pillow. |
-| `SHANSHUI-PLAN.md` | yes | Plan for generating the frames on the Kobo: C port of the generator, built with `arm-none-eabi-gcc`. |
+| `SHANSHUI-PLAN.md` | yes | How the viewer and the generator work, measurements, and what is planned. |
 | `.adds/nm/doc` | yes | NickelMenu documentation. |
-| `shan-shui-inf-LingDong/` | **no** (ignored) | Where `tools/make-reference.py` looks for LingDong's `index.html`. |
 | `OTHERS-FINDINGS.md` | yes | Research on how KOReader and vlasovsoft draw, read input, drive the light and return to Nickel; FBInk versions; useful binaries. |
 
 ## Device facts
@@ -84,7 +81,7 @@ Not confirmed yet:
 
 ### ShanShui (version 0.5: menu, settings, power-saving)
 
-The design and test results are in `SHANSHUI-PLAN.md`; version 0.5 is in "Menu, settings, power-saving", with what was confirmed on the Kobo and what wasn't.
+The design and the measurements are in `SHANSHUI-PLAN.md`.
 
 - Confirmed on the device (version 0.5): menu, settings and their read-back, Timeout, the power button (short: bar, held: exit), suspend with RTC alarm wake-ups and power-button wake-ups. The light button can't wake it (the kernel only wakes on the power key).
 - Confirmed earlier over SSH (2026-10-23): the first frame is drawn live without a flashing refresh (20 s for a light seed, 50 s for one with 133 chunks, seed 1792779869); later frames take 0.1-0.6 s; FLIP, taps, holding a finger, a new landscape, X and the return to Nickel work.
@@ -95,12 +92,11 @@ The design and test results are in `SHANSHUI-PLAN.md`; version 0.5 is in "Menu, 
 
 ## Open items, in suggested order
 
-1. Resume the scroll where it was on the next start (`SHANSHUI-PLAN.md`, Phase 5).
+1. Resume the scroll where it was on the next start (`SHANSHUI-PLAN.md`, "Planned").
 2. Check the unconfirmed points above.
 3. Watch for the black screen (see Current state).
 4. Decide what the sleep cover (key 59) should do; it is ignored now. For example: light off and timer paused while closed.
-5. Optional: port V8's fdlibm `sin`, `cos`, `atan2`, `pow`, `log` so the trace matches the browser exactly (newlib differs by 1 ulp for rare inputs; only the hidden "Pizza Hut" text angle shows it).
-6. Delete the commented-out test entries from `.adds/nm/ShanShui.ini` once it is stable.
+5. Delete the commented-out test entries from `.adds/nm/ShanShui.ini` once it is stable.
 
 Not wanted: writing the light level to `Kobo eReader.conf`. The viewer stays out of `.kobo`; on exit it restores the level it started with.
 
@@ -118,7 +114,7 @@ Not wanted: writing the light level to `Kobo eReader.conf`. The viewer stays out
   The fix in use: when FBInk's view sticks out of the screen, `fb_setup` sets `FBV=-V` (`--noviewport`) for all frame and bar drawing, so FBInk draws from 0,0 without its bezel correction; the layout itself keeps to the 1014 visible pixels.
 - `fbink` parses its arguments with getopt: a text that starts with `-` is taken as options and nothing is drawn. Put `--` before such a text (`bar_text` does).
 - `fbink` needs `LD_LIBRARY_PATH=$BASE/lib`; `run.sh` sets it. KOReader's `fbink` is **not** a drop-in replacement: it has the same options but no image support.
-- The Kobo has no compiler. The PC has one: STM32CubeCLT's `arm-none-eabi-gcc` 14.3.1 (`C:\ST\STM32CubeCLT_1.22.0\GNU-tools-for-STM32\bin`) with a newlib multilib for Cortex-A8 hard float (`thumb/v7-a+fp/hard`, `thumb/v7-a+simd/hard`). With our own `_start`, Linux syscall stubs and a linker script it can build static Kobo binaries (`SHANSHUI-PLAN.md`, Phase 1). There is no host C compiler, Node or WSL on this PC.
+- The Kobo has no compiler. The PC has one: STM32CubeCLT's `arm-none-eabi-gcc` 14.3.1 (`C:\ST\STM32CubeCLT_1.22.0\GNU-tools-for-STM32\bin`) with a newlib multilib for Cortex-A8 hard float (`thumb/v7-a+fp/hard`, `thumb/v7-a+simd/hard`). With our own `_start`, Linux syscall stubs and a linker script it can build static Kobo binaries (`SHANSHUI-PLAN.md`, "Build"). There is no host C compiler, Node or WSL on this PC.
 - Don't use the toolchain's own `linux.specs` / `libgloss-linux.a`. They put the syscall number in the `svc` immediate (the old ABI), which this EABI kernel ignores. `src/shanshui/sys` uses the EABI way: the number goes in `r7`.
 - BusyBox `ash` reports a failed `<` redirection before a later `2>` applies: `read -r v < file 2>/dev/null` still prints "can't open". Use `{ read -r v < file; } 2>/dev/null`.
 - A shell function returns its last command's status. `show_frame` ends with `[ "$CLOCK_UPDATE" = minute ] && draw_info`, which is false by default; a caller that passed that status on made every shown frame look like a failure (the viewer then scrolled non-stop). `show_x` ends with `return 0`.
