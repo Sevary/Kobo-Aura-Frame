@@ -1,7 +1,7 @@
 # Remote control of the Kobo Aura over Wi-Fi with SSH (key only; port 2222 from .adds/nm/ssh.ini: tap "SSH on" in NickelMenu after each reboot).
 #
 #   kobo.ps1 run "<command>"                  run a shell command, print its output
-#   kobo.ps1 deploy [-Frames]                 copy .adds/<App> (without frames unless -Frames, never log.txt or
+#   kobo.ps1 deploy                           copy .adds/<App> (never log.txt or
 #                                             settings.ini, so the settings made on the Kobo stay) and .adds/nm/<App>.ini
 #   kobo.ps1 log [-Lines 40]                  tail /mnt/onboard/.adds/<App>/log.txt
 #   kobo.ps1 start [log] [MAX_FRAMES]         start the viewer detached (default: with log)
@@ -12,7 +12,7 @@
 #   kobo.ps1 key power|light [MS]             press the power or light button (held about MS milliseconds)
 #   kobo.ps1 ping                             check that the Kobo answers on port 23
 #
-# -App picks the app for deploy, log, start and stop: landscape (default) or ShanShui.
+# -App picks the app for deploy, log, start and stop (only ShanShui).
 # The Kobo's address: -Kobo, or $env:KOBO_IP, or the last one found. Its DHCP address changes after every viewer run
 # (Nickel restarts Wi-Fi), so if nothing answers on port 2222 the local /24 networks are scanned for it.
 # Needs ssh.exe and tar.exe on the PC (Windows 10+) and the key ~/.ssh/kobo_rsa (or -Key).
@@ -21,11 +21,10 @@ param(
     [Parameter(Position = 0)][string]$Cmd = 'help',
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)][string[]]$Rest,
     [string]$Kobo = $env:KOBO_IP,
-    [switch]$Frames,
     [int]$Lines = 40,
     [string]$Out = '',
     [string]$Rot = 'CW',
-    [ValidateSet('landscape', 'ShanShui')][string]$App = 'landscape',
+    [ValidateSet('ShanShui')][string]$App = 'ShanShui',
     [int]$Port = 2222,
     [string]$Key = (Join-Path $HOME '.ssh\kobo_rsa')
 )
@@ -105,7 +104,6 @@ switch ($Cmd) {
         Push-Location (Join-Path $Root '.adds')
         try {
             $args = @('-cf', $tar)
-            if (-not $Frames) { $args += @('--exclude', "$App/frames") }
             $args += @('--exclude', "$App/log.txt", '--exclude', "$App/settings.ini", $App, "nm/$App.ini")
             & "$env:SystemRoot\System32\tar.exe" @args
             if ($LASTEXITCODE) { throw 'tar failed' }

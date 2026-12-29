@@ -1,11 +1,11 @@
 #!/bin/bash
-# Writes .adds/landscape/bin/frontlight: a 212-byte static ARM (EABI) program, no libc, that does what Nickel and
+# Writes .adds/ShanShui/bin/frontlight: a 212-byte static ARM (EABI) program, no libc, that does what Nickel and
 # KOReader do to set the frontlight on Kobos without a sysfs backlight (e.g. the Aura):
 #     fd = open("/dev/ntx_io", O_RDONLY | O_NONBLOCK); ioctl(fd, 241, level)        usage: frontlight 0..100
 # There is no cross compiler on the dev machine, so the machine code is assembled by hand below.
 # Exit status: 0 = ok, 1 = no argument or /dev/ntx_io can't be opened, 2 = the ioctl failed.
 set -e
-OUT=${1:-"$(dirname "$0")/../.adds/landscape/bin/frontlight"}
+OUT=${1:-"$(dirname "$0")/../.adds/ShanShui/bin/frontlight"}
 
 w32() { local v=$(( $1 )); printf "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((v & 255)) $((v >> 8 & 255)) $((v >> 16 & 255)) $((v >> 24 & 255)))"; }
 w16() { local v=$(( $1 )); printf "$(printf '\\x%02x\\x%02x' $((v & 255)) $((v >> 8 & 255)))"; }
