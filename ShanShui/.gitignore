@@ -1,5 +1,8 @@
-downlads
+downloads
 frames
+results
+*.jpg
+*.png
 log.txt
 *.zip
 *.tgz

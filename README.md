@@ -32,11 +32,21 @@ These apps build on other people's work.
 |---|---|---|---|
 | [primitive](https://github.com/fogleman/primitive) | Michael Fogleman | The method behind `Primitive/`; its optimiser is rewritten in C for grey triangles | MIT |
 | [shan-shui-inf](https://github.com/LingDong-/shan-shui-inf) | LingDong Huang | The landscape generator, ported to C in `ShanShui/` | MIT |
+| [p5.js](https://github.com/processing/p5.js) | Processing Foundation and contributors | The Perlin noise in shan-shui-inf, ported to C in `noise.c` | LGPL-2.1 |
 | [shan-shui-infinite](https://github.com/SoumyaK4/shan-shui-infinite) | SoumyaK4 | Reference copy of the generator | MIT |
 | [FBInk](https://github.com/NiLuJe/FBInk) | NiLuJe | `fbink`, `fbdepth` and `libfbink`, shipped as binaries, and `fbink.h` | GPL-3.0-or-later |
-| [KOReader](https://github.com/koreader/koreader) | KOReader contributors | Model for stopping and restarting Nickel, the frontlight and suspend | AGPL-3.0 |
+| [KOReader](https://github.com/koreader/koreader) | KOReader contributors | `nickel.sh` follows its restart script closely; also the model for the frontlight and suspend | AGPL-3.0 |
 | [NickelMenu](https://github.com/pgaskin/NickelMenu) | Patrick Gaskin | The menu entries that start the apps (installed separately) | MIT |
 | [stb_image](https://github.com/nothings/stb) | Sean Barrett and contributors | Reading photos in `Primitive/` | Public domain |
+| [newlib](https://sourceware.org/newlib/) | newlib contributors | C library inside `bin/shanshui` and `bin/primitive` | BSD-style, several |
 
 vlasovsoft's Kobo apps were studied for comparison; see
 [OTHERS-FINDINGS.md](ShanShui/OTHERS-FINDINGS.md).
+
+## Licence
+
+This project is licensed under the [GNU AGPL-3.0](LICENSE). Third-party parts keep their own licences; the texts are
+in [LICENSES/](LICENSES/).
+
+The FBInk binaries are the unchanged v1.25.0 release for Kobo. Their source code is at
+[NiLuJe/FBInk, tag v1.25.0](https://github.com/NiLuJe/FBInk/tree/v1.25.0).

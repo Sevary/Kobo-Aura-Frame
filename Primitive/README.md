@@ -16,8 +16,8 @@ Everything around the drawing (Nickel, input, the bar and menu, light, battery g
 |---|---|
 | `.adds/Primitive/run.sh` | The viewer: start, main loop, bar, menu, settings, images, power-saving, cleanup. `run.sh [log]`, `run.sh probe`, `run.sh debug [secs]`, `run.sh stop`. |
 | `.adds/Primitive/config.sh` | All settings and their defaults, including the generator's effort (`WORK_SIZE`, `CANDIDATES`, `AGE`, `RUNS`, `ALPHA`). Environment variables override it. |
-| `.adds/Primitive/input.sh`, `nickel.sh` | Unchanged from SSI (only the temporary file's name differs). |
-| `.adds/Primitive/bin/primitive` | The generator (static ARM, built from `src/primitive`): `selftest`, `info`, `render`, `serve`, `alarm`, `version`. |
+| `.adds/Primitive/input.sh`, `nickel.sh` | As in SSI, except for the temporary file's name and the list of settings that `nickel.sh` clears. |
+| `.adds/Primitive/bin/primitive` | The generator (static ARM, built from `src/primitive`): `selftest`, `info`, `render`, `serve`, `alarm`, `clockbg`, `version`. |
 | `.adds/Primitive/bin/fbink`, `fbdepth`, `frontlight`, `lib/libfbink.so.1` | As in SSI: FBInk v1.25.0 and the frontlight helper. |
 | `.adds/Primitive/images/` | The photos (git-ignored). JPEG, PNG, BMP, GIF or PGM; portrait and landscape in the same folder. |
 | `.adds/nm/Primitive.ini` | NickelMenu entries "Primitive" and "Primitive (log)", plus commented-out test entries. |
@@ -42,7 +42,11 @@ Everything around the drawing (Nickel, input, the bar and menu, light, battery g
 
 Dithering (menu "Dither: On"): the panel shows 16 greys (0, 17, … 255). With dithering on, the generator writes 31 levels instead (the 16 panel greys and 15 in between). Each pixel goes to the nearest of 31 levels; an odd level is a 2×2 checkerboard of its two neighbouring panel greys. The checkerboard follows screen coordinates, so triangle boxes match the whole picture exactly (checked in the emulator). `run.sh` writes `/tmp/primitive/dither`, and the generator reads it before each step, so a change applies from the next triangle on and the final refresh shows it everywhere. Against the 8-bit picture, viewed at 2×2, the mean error drops from 6.5 to 3.0 grey levels. FBInk's own options don't fit: `-D` is hardware dithering, which needs EPDC v2 (the Aura is Mark 5). `-g …,dither` is an ordered 8×8 pattern, and it isn't known whether that pattern lines up with screen coordinates across separately drawn triangle boxes.
 
-Images: `scan_images` runs `bin/primitive info` over the folder once at the start and keeps `/tmp/primitive.images` (`W H path`, sorted by name, ignoring case). A run starts at a random image of the current orientation. Next, the end of "Keep image" and Flip go to the next one in alphabetical order, wrapping round.
+Images: `scan_images` runs `bin/primitive info` over the folder once at the start and keeps `/tmp/primitive.images` (`W H path`). `IMAGE_ORDER` sets the order. Next, the end of "Keep image" and Flip go to the next image of the current orientation in that order, wrapping round:
+
+- `Alphabetical` (default): by name, ignoring case. A run starts at a random image.
+- `Random`: shuffled once at each start.
+- `Date`: newest file first, by modification time.
 
 ## Settings (menu)
 
@@ -52,15 +56,17 @@ Images: `scan_images` runs `bin/primitive info` over the folder once at the star
 | Flip | `ORIENTATION` | portrait / landscape, with the next image of that orientation; greyed out if there is none | from `ROTATION` |
 | Draw every: | `TRI_TIME` | fast 1s 5s 10s 15s 30s 1min 2min 5min 10min 30min | 10s |
 | Triangles: | `TRIANGLES` | 30 60 120 180 240 300 360 420 (from the next image on) | 120 |
-| Keep image: | `KEEP_IMAGE` | 1h 2h 4h 12h 24h, counted from the last triangle | 4h |
+| Keep image: | `KEEP_IMAGE` | 10min 30min 1h 2h 4h 12h 24h, counted from the last triangle | 4h |
 | Dither: | `DITHER` | Off On: 31 grey levels instead of 16 (from the next triangle on) | Off |
 | Timeout: | `TIMEOUT` | 1h 2h 4h 12h 24h 7d 30d inf | inf |
 | Show clock: | `CLOCK` | Off On | Off |
 | Power-Saving: | `POWER_SAVE` | Off On | Off |
 
+`IMAGE_ORDER` is not in the menu. Set it in `config.sh` or `settings.ini`.
+
 `settings.ini` is written on each change and read at the start, as in SSI. For tests, `TRI_TIME` and `KEEP_IMAGE` from the environment may be any `Ns`/`Nmin`/`Nh`.
 
-Power-saving works as in SSI. The Kobo sleeps until the next triangle (only once it is found, and only if at least 5 s are left, so from 10s up), or until the end of "Keep image". With the clock on, it also wakes every minute to update it.
+Power-saving works as in SSI. The Kobo sleeps until the next triangle (only once it is found, and only if at least 8 s are left, so from 10s up), or until the end of "Keep image". It sleeps at most 30 minutes at a time (`SLEEP_MAX_S`), then checks the battery. The clock doesn't wake it, so the time on screen can be old while it sleeps.
 
 ## Deploying
 
@@ -72,13 +78,13 @@ Photos: at most about 12 MP. A larger JPEG may not fit in memory (the decoder ne
 
 ## State
 
-Tested on the PC (2026-10-25), not yet on the Kobo:
+Tested on the PC (2026-10-25):
 
 - Build without warnings; `selftest` passes in the emulator.
 - `info` and EXIF orientations 1, 3, 6 and 8; a broken file is skipped.
 - `render`: 240 triangles of a portrait photo at `RUNS` 4: 0.45 s per triangle in the emulator (RMS 0.0367); at `RUNS` 16: 1.55 s (RMS 0.0355). The Kobo was about three times faster than the emulator for SSI, so expect about 0.15 s per triangle there.
 - `serve` against a script playing `run.sh`'s part: steps appear one ahead, old ones are deleted, `F k` lines arrive, the last full screen stays, an unreadable image writes `error`.
-- `tools/test-run.sh`: 331 checks under BusyBox ash.
+- `tools/test-run.sh`: 374 checks under BusyBox ash (2026-12-29). On Windows, 2 to 5 of them fail if the temporary folder's path contains backslashes; this is a limit of the test, not of the viewer.
 - `tools/test-viewer.sh`: the whole session passes. A random portrait image to start, 30 triangles at "fast", 15 s kept, the next image, then Next from the menu. Alphabetical order wrapped round (b → C → d). "Draw every" went fast → 1s and "Triangles" 30 → 60 from the menu. Flip went to landscape (`-V` path, 1014×758) and wrapped to the first landscape image. X exited and Nickel was "restarted". All 33 triangles as boxes without a flash; exactly 5 flashes: 4 image backgrounds (start, after the keep, Next, Flip) and the one finished picture. Dither switched on from the menu reached the generator. Nothing left in `/tmp`.
 
 On the Kobo (2026-10-25, over SSH, started with `run.sh log`):

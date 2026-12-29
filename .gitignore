@@ -1,3 +1,7 @@
 .claude/*
 # Built by tools/package.ps1
 dist/
+__pycache__/
+.vscode/
+.DS_Store
+Thumbs.db

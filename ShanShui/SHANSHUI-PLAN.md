@@ -1,6 +1,6 @@
 # Plan: Shan Shui generated on the Kobo (`.adds/ShanShui`)
 
-> The `.adds/landscape` viewer mentioned here was removed after this was written; Git history up to `71dd3ef` has it.
+> This is a working record, not a guide: `README.md` has the current state. The `.adds/landscape` viewer mentioned here was removed later; Git history before the commit "Remove landscape viewer" has it. `Others/` and `ssi-render/` were local folders and are not in this repository.
 
 ## Context
 
@@ -10,7 +10,7 @@ The existing viewer (Nickel handling, input, bar, light, battery, flip) stays as
 
 **Finding that changes the handoff notes:** the PC *does* have an ARM compiler. STM32CubeCLT ships `arm-none-eabi-gcc` 14.3.1 (`C:\ST\STM32CubeCLT_1.22.0\GNU-tools-for-STM32\bin`) with a newlib multilib for `thumb/v7-a+fp/hard` and `thumb/v7-a+simd/hard` (Cortex-A8). Add our own `_start`, a small set of Linux syscalls (`svc #0`) and a linker script, and it builds **static Linux ARM binaries**. Newlib provides `printf`, `malloc` and `libm`. There is no host C compiler, Node or WSL on this PC, so reference checks run in the in-app browser.
 
-Decision (from you): **port the generator to C.**
+Decision: **port the generator to C.**
 
 ## Phase 0: scaffold the new app (done)
 
@@ -141,7 +141,7 @@ Plan for the viewer (option 4):
 - The first frame in landscape was drawn at portrait width (white on the right until it was painted again): the generator was started while Nickel shut down, before `run.sh` knew the screen's size, and painted the default 758x1014. It now starts after `fb_setup`, and `start_generator` writes the view before `serve` runs (this also closes the same race for New and Redraw). Checked on the Kobo: `x 0 1014x758` straight away. The head start during Nickel's shutdown (about 1-2 s) is gone.
 - The clock while the Kobo sleeps: `CLOCK_DIM` GRAY6 (about 60 % black) instead of GRAY3.
 - The grey clock (power-save) was drawn with DU, which only knows black and white: grey came out white. After a Redraw the clock was missing; when scrolling, the new digits showed as white over the old black ones. A black clock was fine, which is why the first update after the user was active looked right. Grey is now drawn with GL16 (non-flashing, greys), black still with DU. `go_sleep` also draws it with `fbink -w` and waits 1 s before suspending, so the update is done first (first suspected as the cause; it wasn't).
-- Battery test: NickelMenu "Shan Shui PwrTst" runs `run.sh pwrtest`, the viewer with the menu's settings, which appends to `.adds/ShanShui/pwrtest.csv` a `#` line with the settings, then `time,seconds,event,battery,status,light` at the start, on every update and at the end. The Aura only reports whole percent (`capacity`) and the status; its `voltage_now` repeats the percent and `current_now` is a constant.
+- Battery test: NickelMenu "Shan Shui PwrTst" (commented out in `ShanShui.ini`) runs `run.sh pwrtest`, the viewer with the menu's settings, which appends to `.adds/ShanShui/pwrtest.csv` a `#` line with the settings, then `time,seconds,event,battery,status,light` at the start, on every update and at the end. The Aura only reports whole percent (`capacity`) and the status; its `voltage_now` repeats the percent and `current_now` is a constant.
 - Battery (pwrtest.csv, 2026-10-24/25, light off, clock on; whole percent only, so rough):
 
   | Run | Power-saving | Battery | Per hour |

@@ -1,6 +1,6 @@
 # How other Kobo apps take over the screen
 
-> The `.adds/landscape` viewer mentioned here was removed after this was written; Git history up to `71dd3ef` has it.
+> This is a working record, not a guide: `README.md` has the current state. The `.adds/landscape` viewer mentioned here was removed later; Git history before the commit "Remove landscape viewer" has it. `Others/` and `ssi-render/` were local folders and are not in this repository.
 
 This page records what KOReader and vlasovsoft (copies taken from the device into `Others/`) do on the Kobo Aura (1st gen, N514, codename *phoenix*). It was written on 2026-10-23, before the ShanShui app; "This project" means the `.adds/landscape` viewer. It covers how they:
 
@@ -17,7 +17,7 @@ Sources:
 
 - KOReader v2026.07.1 (`Others/koreader`, Lua sources and shell scripts, read directly).
 - vlasovsoft 2022.5.19 (`Others/vlasovsoft`, compiled Qt binaries). The shell scripts were read directly. The keyboard driver, frontlight code and launcher key filter were disassembled with `arm-none-eabi-objdump`. The KoboKb driver still has debug info. The launcher is stripped, so its key filter was read from raw ARM code and literal pools.
-- The FBInk log you pasted, and `Others/koreader/crash.log` from the same device.
+- The FBInk log, and `Others/koreader/crash.log` from the same device.
 
 ## Device facts (from the logs)
 
@@ -54,7 +54,7 @@ Sources:
 3. Runs `sync`, then `killall -q -TERM nickel hindenburg sickel fickel strickel fontickel adobehost foxitpdf iink … fmon nanoclock.lua …`. It polls `pkill -0 nickel` 15 times at 250 ms and **carries on even if Nickel is still alive**. It never sends SIGKILL.
 4. Runs `rm -f /tmp/nickel-hardware-status`, so udev and udhcpc scripts don't block opening Nickel's FIFO.
 5. Sets `KO_DONT_GRAB_INPUT=true`: KOReader does **not** grab the input devices unless MiniClock is running.
-6. Saves `/sys/class/graphics/fb0/rotate` and `bits_per_pixel`, then runs `./fbdepth -d 8 -R UR` (8 bpp, upright). Your log shows exactly this: 32 → 8 bpp, rotation stays 3.
+6. Saves `/sys/class/graphics/fb0/rotate` and `bits_per_pixel`, then runs `./fbdepth -d 8 -R UR` (8 bpp, upright). The log shows exactly this: 32 → 8 bpp, rotation stays 3.
 
 ### Drawing
 
@@ -88,10 +88,10 @@ The brightness dialog (`frontlightwidget.lua`) is a `ProgressWidget` with button
 
 ### Input
 
-- Devices are found with `fbink_input_scan` from the `libfbink_input` library that ships with KOReader. Your FBInk v1.25.0 header doesn't have this function. The fallback is event0 for buttons and event1 for touch.
+- Devices are found with `fbink_input_scan` from the `libfbink_input` library that ships with KOReader. The FBInk v1.25.0 header doesn't have this function. The fallback is event0 for buttons and event1 for touch.
 - Key map (`device.lua:827–850`): `[90] = "LightButton"`, `[116] = "Power"`, `[59] = "SleepCover"`, `[102] = "Home"`. The light button only acts on **release**.
 - Touch on the Aura uses the "phoenix" protocol (`input.lua:1207–1266`). Each contact reports `ABS_MT_TRACKING_ID`, `ABS_MT_TOUCH_MAJOR`, `ABS_MT_POSITION_X/Y`, then `SYN_MT_REPORT`. A finger lift is `ABS_MT_TOUCH_MAJOR = 0` (code 48) with the last position.
-- Coordinates are converted by swapping x and y, then mirroring x (`touch_switch_xy`, `touch_mirrored_x`). Your `config.sh` uses the same values.
+- Coordinates are converted by swapping x and y, then mirroring x (`touch_switch_xy`, `touch_mirrored_x`). The viewer's `config.sh` uses the same values.
 
 ### Frontlight
 
@@ -152,7 +152,7 @@ The launcher installs a `QWSServer::KeyboardFilter`. Disassembled at `launcher` 
 - `Key_PowerOff` (sleep cover) → sleep-cover pressed or released events.
 - **Any other key → `SuspendManager::activity()` (resets the sleep timer), and the key is passed to the foreground app.**
 
-The constant for `Key_BrightnessAdjust` (0x010000C2) appears in none of the vlasovsoft binaries, so no code turns the light button into a brightness change. This explains what you saw: brightness only changes through the settings dialog. The button press resets the sleep timer and goes to the current app, which ignores it or reacts to it as an unknown key.
+The constant for `Key_BrightnessAdjust` (0x010000C2) appears in none of the vlasovsoft binaries, so no code turns the light button into a brightness change. This is why brightness only changes through the settings dialog. The button press resets the sleep timer and goes to the current app, which ignores it or reacts to it as an unknown key.
 
 ### Frontlight
 
@@ -163,7 +163,7 @@ The constant for `Key_BrightnessAdjust` (0x010000C2) appears in none of the vlas
 When the launcher exits, `launcher.sh` checks whether `$ROOT/nickel` exists:
 
 - **If it exists**: `run_nickel.sh` sets `PLATFORM`, `PRODUCT`, `NICKEL_HOME`, `LD_LIBRARY_PATH=/usr/local/Kobo` and `LANG`. It starts a new D-Bus session daemon, then runs `hindenburg &` and `nickel -platform kobo -skipFontLoad` in the **foreground**.
-- **Otherwise**: `/sbin/reboot`. Your copy has no `nickel` file, so leaving vlasovsoft reboots the Kobo.
+- **Otherwise**: `/sbin/reboot`. The examined copy has no `nickel` file, so leaving vlasovsoft reboots the Kobo.
 
 vlasovsoft never restores the framebuffer depth or rotation, because Nickel or the reboot resets it.
 
@@ -193,7 +193,7 @@ Most useful first:
 | `usbnet_on.sh` / `usbnet_off.sh` | vlasovsoft | Ethernet over the USB cable: loads the firmware's `arcotg_udc.ko` and `g_ether.ko` and sets `usb0` to 192.168.2.101, then starts dropbear. SSH over USB, with no Wi-Fi. | Nickel stopped (Nickel reacts to USB itself); the gadget modules under `/drivers/$PLATFORM/usb/gadget` |
 | `fbdepth` | KOReader | Newer, self-contained FBInk `fbdepth` (previous section). KOReader's `fbink` is not useful here: no image support. | `libc` |
 | `tar` (GNU) | KOReader | Unpack `.tar`/`.tgz` packages on the device (BusyBox `tar` is limited). | `librt`, `libc` |
-| `tools/kobo_touch_probe.lua` | KOReader | Interactive touch orientation probe. Your `config.sh` already has the measured values, so this is only a cross-check. | KOReader's Lua frontend |
+| `tools/kobo_touch_probe.lua` | KOReader | Interactive touch orientation probe. The viewer's `config.sh` already has the measured values, so this is only a cross-check. | KOReader's Lua frontend |
 
 Not useful here:
 
@@ -244,11 +244,11 @@ The Aura's touch driver marks a finger lift with `ABS_MT_TOUCH_MAJOR` (type 3, c
 
 KOReader waits about 3.75 s, never sends SIGKILL, and carries on even if Nickel is still alive. It gets away with that because it runs `fbdepth` afterwards and redraws everything itself.
 
-Since commit a0efe46, `nickel.sh` waits up to 60 s and never sends SIGKILL either. If Nickel is still alive after that, or `/mnt/onboard` disappears (USB storage mode), `nickel_stop` returns 1 and `run.sh` stops without starting the viewer. This is stricter than KOReader, for the reason in your comment: a live Nickel keeps drawing over the viewer.
+Since the commit "Fix return to nickel (again)", `nickel.sh` waits up to 60 s and never sends SIGKILL either. If Nickel is still alive after that, or `/mnt/onboard` disappears (USB storage mode), `nickel_stop` returns 1 and `run.sh` stops without starting the viewer. This is stricter than KOReader, for the reason in the script's comment: a live Nickel keeps drawing over the viewer.
 
 ### Starting Nickel again
 
-Your `nickel_start` follows KOReader's `nickel.sh` almost line for line. The only difference is that KOReader starts it in the background and exits, while `run.sh` starts it from `cleanup` and waits for the process. Both work. Don't copy vlasovsoft's approach: by default it reboots.
+`nickel_start` follows KOReader's `nickel.sh` almost line for line. The only difference is that KOReader starts it in the background and exits, while `run.sh` starts it from `cleanup` and waits for the process. Both work. Don't copy vlasovsoft's approach: by default it reboots.
 
 ### Keys this project ignores
 

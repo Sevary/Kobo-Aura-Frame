@@ -10,7 +10,7 @@
 #   kobo.ps1 tap X Y [-Rot CW]                tap at screen pixel X,Y (in the given rotation: UR, CW, UD, CCW)
 #   kobo.ps1 hold X Y SECONDS [-Rot CW]       touch at X,Y, keep the finger there for SECONDS, then lift
 #   kobo.ps1 key power|light [MS]             press the power or light button (held about MS milliseconds)
-#   kobo.ps1 ping                             check that the Kobo answers on port 23
+#   kobo.ps1 ping                             check that the Kobo answers on port 2222
 #
 # -App picks the app for deploy, log, start and stop (only ShanShui).
 # The Kobo's address: -Kobo, or $env:KOBO_IP, or the last one found. Its DHCP address changes after every viewer run

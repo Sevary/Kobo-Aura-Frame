@@ -28,7 +28,7 @@ Decisions:
 - **Next button:** "New" becomes "Next".
 - **Orientation:** portrait mode uses only portrait images, landscape mode only landscape images. A square image counts as both.
 - **"Keep image for":** counted *after the last triangle is drawn*.
-- **Image order:** each start begins at a random image, then continues alphabetically, wrapping round. Nothing is remembered between runs.
+- **Image order** (the default; `IMAGE_ORDER` was added later, see `README.md`)**:** each start begins at a random image, then continues alphabetically, wrapping round. Nothing is remembered between runs.
 - **Placement:** fill the screen and crop the edges equally, so there are no borders.
 
 ## 1. Scaffold (copy from SSI)
@@ -90,7 +90,7 @@ Memory: a large JPEG is decoded at full size, and Nickel is stopped, so about 77
 | `TRI_TIME` | `Draw every:` | fast 1s 5s 10s 15s 30s 1min 2min 5min 10min 30min | 10s |
 | `TRIANGLES` | `Triangles:` | 30 60 120 180 240 300 360 420 (300-420 added 2026-10-25) | 120 |
 | `DITHER` (added 2026-10-25) | `Dither:` | Off On: 31 grey levels, the odd ones as a checkerboard of the panel's 16 | Off |
-| `KEEP_IMAGE` | `Keep image:` | 1h 2h 4h 12h 24h | 4h |
+| `KEEP_IMAGE` | `Keep image:` | 10min 30min 1h 2h 4h 12h 24h (10min and 30min added later) | 4h |
 | `TIMEOUT` | `Timeout:` | 1h 2h 4h 12h 24h 7d 30d inf (unchanged) | inf (picture frame) |
 | `CLOCK` | `Show clock:` | Off On (unchanged) | Off |
 | `POWER_SAVE` | `Power-Saving:` | Off On (unchanged) | Off |
@@ -128,7 +128,7 @@ Notes on the settings:
   - If `kkkk-X-Y.pgm` exists, draws only that crop: `fbink $FBV -q -W GL16 -g file=…,x=X,y=Y`. This keeps the e-ink update small and doesn't flash.
   - Then writes `shown`, runs `draw_clock` and deletes the crop.
   - If the crop isn't ready yet, sets `WAITING` and tries again on the next loop or `F` event, as `next_frame` does in SSI.
-  - ~~Every `FLASH_EVERY` (default 40) triangles, and always after the last one, it shows the full `kkkk.pgm` with GC16 and a flash, against ghosting.~~ Changed 2026-10-25 (your decision): no full refresh while an image is drawn. Every triangle is only a partial update of its box. The flashes are the background at the start and one full refresh of the finished picture after the last triangle.
+  - ~~Every `FLASH_EVERY` (default 40) triangles, and always after the last one, it shows the full `kkkk.pgm` with GC16 and a flash, against ghosting.~~ Changed 2026-10-25: no full refresh while an image is drawn. Every triangle is only a partial update of its box. The flashes are the background at the start and one full refresh of the finished picture after the last triangle.
 - **`CUR`** is the full `kkkk.pgm` of the step on screen. `hide_bar` and `close_menu` redraw it, as before.
 
 **Main loop:**
@@ -207,13 +207,14 @@ Everything is tested in the emulator (and with the PC shell tests) first. Nothin
   - Exit with X and with a held power button: Nickel is back within about 5 s.
 ## Status (2026-10-25)
 
-Steps 1-6 are done; the emulator gate passed. Not yet on the Kobo (step 7). As built:
+All steps are done. `README.md` describes the current behaviour. As built:
 
 - `src/primitive/`: `main.c`, `image.c`, `exif.c`, `model.c` (with what was planned as `core.c` and `optimize.c`), `triangle.c`, `render.c`, `stb_image.h` v2.30, `sys/` from SSI. Built with `tools/build-primitive.sh` without warnings.
 - `render`, 240 triangles of a portrait photo in the emulator: 0.45 s per triangle at `RUNS` 4 (RMS 0.0367), 1.55 s at 16 (RMS 0.0355). `RUNS` stays 4.
 - `serve` writes `error` when it can't read the image; `run.sh` then goes on to the next one, and returns to Nickel if no image of the orientation can be read. It also treats a generator that died while drawing as a failed image (`gen_alive` reads `/proc/PID/stat`: the shell doesn't reap it).
-- With power-saving and the clock on, the Kobo wakes every minute to update the clock, so the clock is never stale and is no longer greyed out in the menu.
+- With power-saving, the clock doesn't wake the Kobo; it is updated when the Kobo wakes for something else. It is no longer greyed out in the menu.
+- The Kobo sleeps only if at least 8 s are left, and at most 30 minutes at a time (`SLEEP_MAX_S`), to check the battery.
 - Taps outside the bar only show or hide it; SSI's left/right quarters and holds are gone.
-- Tests: `tools/test-run.sh` (295 checks, BusyBox ash) and `tools/test-viewer.sh` (a whole session on a fake Kobo with the generator in the emulator) pass. See `README.md`.
+- Tests: `tools/test-run.sh` (BusyBox ash) and `tools/test-viewer.sh` (a whole session on a fake Kobo with the generator in the emulator) pass. See `README.md`.
 
 On the Kobo (2026-10-25): deployed and running. Triangle boxes match the whole-screen frames pixel for pixel in portrait and landscape; menu, Next, Flip and the settings work by taps. Changed after the first run: the generator polls `shown` every 0.1 s instead of 0.5 s ("fast" 0.85 → 0.45 s per triangle), and every new image's background is drawn with a full flashing refresh of the whole screen (`fbink -c -f`), because parts of the old screen showed through. Details in `README.md`.
