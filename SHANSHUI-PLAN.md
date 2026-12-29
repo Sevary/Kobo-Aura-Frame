@@ -209,8 +209,8 @@ JS behaviour that must be copied on purpose (most mismatches will come from thes
 ## Phase 5 (later, after it runs)
 
 - Resume: save the PRNG state, noise table, `MEM` bounds, `planmtx` window and position to `.adds/ShanShui/state`; on start, continue the same scroll.
-- Speed: NEON, fixed-point coverage, rasterizing only the newly visible strip and shifting the rest.
-- Remove the test entries from `ShanShui.ini`.
+- Speed: NEON, fixed-point coverage. (Drawing only the newly visible strip is done, see "Incremental, live, portrait".)
+- Delete the commented-out test entries from `ShanShui.ini`.
 
 ## Verification
 

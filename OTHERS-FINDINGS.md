@@ -1,6 +1,6 @@
 # How other Kobo apps take over the screen
 
-This page records what KOReader and vlasovsoft (the copies in `Others/`) do on the Kobo Aura (1st gen, N514, codename *phoenix*). It covers how they:
+This page records what KOReader and vlasovsoft (copies taken from the device into `Others/`) do on the Kobo Aura (1st gen, N514, codename *phoenix*). It was written on 2026-10-23, before the ShanShui app; "This project" means the `.adds/landscape` viewer. It covers how they:
 
 - start
 - draw on the screen
@@ -38,7 +38,7 @@ Sources:
 | UI controls | Lua widget tree (`Button`, `ButtonTable`, `ProgressWidget`, …), gestures from its own detector | Qt widgets styled by `eink.qss`; `QPushButton`, `QProgressBar` | One fbink text row drawn as a bar; hit areas computed by hand |
 | Input | `fbink_input_scan` finds event0/event1; no `EVIOCGRAB` by default | Qt plugins `KoboKb` (event0, uses `EVIOCGRAB`) and `KoboTS` (touch) | `dd | od` readers on event0/event1 |
 | Light button | Key 90 release → `Light` event → toggle with a ramp | Key 90 → `Qt::Key_BrightnessAdjust`, which nothing handles (see below) | Key 90 release → toggle |
-| Brightness UI | `FrontlightWidget` (−/+ buttons, progress bar) | `FrontlightDlg` (`btnFrontlightDec/Inc`, `pbFrontlightLevel`) | LIGHT cell toggles on/off only |
+| Brightness UI | `FrontlightWidget` (−/+ buttons, progress bar) | `FrontlightDlg` (`btnFrontlightDec/Inc`, `pbFrontlightLevel`) | −/+ cells and a level cell that toggles |
 | Back to Nickel | Restore fb depth and rotation, then `./nickel.sh &` | Start Nickel only if `$ROOT/nickel` exists, otherwise **reboot** | Restore fb, then start Nickel inline and poll; reboot as fallback |
 
 ## KOReader
@@ -177,7 +177,7 @@ v1.25.0 is still the newest tagged FBInk release; KOReader builds FBInk from Git
 
 KOReader's `fbink` and `fbdepth` are proven on this exact Aura (`crash.log`). **Tested later on the device: KOReader's `fbink` is not a drop-in replacement.** It is built without image support ("Image support is disabled in this FBInk build!"), so it can't show the frames, and it has the same wrong landscape origin in CW (`view 1014x758 at 246,3`) as v1.25.0. The viewer stays on v1.25.0 and works around the origin with `-V` (see `HANDOFF.md`, "Gotchas").
 
-Housekeeping: `lib/libfbink.so` is a 0-byte file and `libfbink.so.1` / `libfbink.so.1.0.0` are identical 1.1 MB copies. They were symlinks that Windows turned into files. The `fbink` binary only loads `libfbink.so.1`, so the other two can go.
+Only `lib/libfbink.so.1` is kept: the `fbink` binary loads just that one.
 
 ## Binaries in `Others/` that help development
 
@@ -219,17 +219,17 @@ If the light button does nothing in the viewer, check these in `log.txt`, in thi
 2. The `frontlight helper: level N, exit status S` lines must show S = 0.
 3. `keys=/dev/input/event0`.
 
-### Brightness control in the bar (optional)
+### Brightness control in the bar (done)
 
-Both apps offer a −/+ brightness control, not just on/off. The bar could get "−" and "+" cells that call `set_frontlight $((FL_LEVEL ∓ 10))`, clamped to 0–100, with no other new code. A ramp like KOReader's (a few `usleep 25000` steps) is cosmetic.
+Both apps offer a −/+ brightness control, not just on/off. The bar now has "−" and "+" cells too, in steps of `LIGHT_STEP` (default 10), clamped to 0–100. A ramp like KOReader's (a few `usleep 25000` steps) would be cosmetic.
 
 ### Keeping the light level after exit (optional)
 
-`cleanup` restores `FL_START` before Nickel starts. That is harmless, but Nickel sets its own `FrontLightLevel` at start-up anyway. To make Nickel keep a level chosen in the viewer, write `FrontLightLevel=` (and `FrontLightState=true/false`) under `[PowerOptions]` in `Kobo eReader.conf` before starting Nickel, as KOReader does with `KOBO_SYNC_BRIGHTNESS_WITH_NICKEL`.
+`cleanup` restores `FL_START` before Nickel starts, and Nickel sets its own `FrontLightLevel` at start-up anyway. Writing the viewer's level to `Kobo eReader.conf`, as KOReader does with `KOBO_SYNC_BRIGHTNESS_WITH_NICKEL`, is not wanted: the viewer stays out of `.kobo`.
 
 ### Tap detection
 
-The Aura's touch driver marks a finger lift with `ABS_MT_TOUCH_MAJOR` (type 3, code 48) = 0. `input.sh` currently splits taps by time gaps (`TAP_GAP_MS`). Emitting a tap when `TOUCH_MAJOR` goes to 0 would remove the "same finger still resting" workaround in `run.sh` (lines 394–395) and make taps independent of timing.
+The Aura's touch driver marks a finger lift with `ABS_MT_TOUCH_MAJOR` (type 3, code 48) = 0. `input.sh` uses this (`TAP_ON=lift`), so taps don't depend on timing; `TAP_ON=down` keeps the older time-gap detection.
 
 ### Waveforms
 
