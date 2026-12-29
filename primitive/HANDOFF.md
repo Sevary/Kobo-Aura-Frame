@@ -8,7 +8,7 @@ A picture frame on a **Kobo Aura, 1st gen (N514)**, after [fogleman/primitive](h
 2. When all triangles are drawn, the picture stays for "Keep image", then the next photo starts.
 3. A NickelMenu entry starts the viewer. It stops Nickel while it runs and gives the device back on exit.
 
-Everything around the drawing (Nickel, input, the bar and menu, light, battery guard, watchdog, power-saving) comes from the Shan Shui project (`..\Kobo Aruta Shan-Shui-Infinite`, below **SSI**); its `HANDOFF.md` has the device facts and the history behind them. The plan and its decisions are in `PRIMITIVE-PLAN.md`.
+Everything around the drawing (Nickel, input, the bar and menu, light, battery guard, watchdog, power-saving) comes from the Shan Shui project (`../shanshui`, below **SSI**); its `HANDOFF.md` has the device facts and the history behind them. The plan and its decisions are in `PRIMITIVE-PLAN.md`.
 
 ## Repository layout
 

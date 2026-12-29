@@ -8,7 +8,7 @@ fogleman/primitive rebuilds a photo from geometric shapes, one at a time. Each n
 - When the triangles are done, the finished picture stays on screen for a while.
 - Then the next photo starts.
 
-The Kobo Aura Shan Shui project (`Kobo Aruta Shan-Shui-Infinite`, below **SSI**) already solves everything around the drawing, and we reuse it:
+The Kobo Aura Shan Shui project (`../shanshui`, below **SSI**) already solves everything around the drawing, and we reuse it:
 
 - stopping and restarting Nickel
 - input, the two-row bar, the menu and `settings.ini`
