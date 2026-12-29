@@ -43,6 +43,11 @@ These apps build on other people's work.
 vlasovsoft's Kobo apps were studied for comparison; see
 [OTHERS-FINDINGS.md](ShanShui/OTHERS-FINDINGS.md).
 
+## Downloads
+
+- [FBInk v1.25.0](https://github.com/NiLuJe/FBInk/releases/tag/v1.25.0): already included, only needed to replace the binaries
+- [NickelMenu](https://github.com/pgaskin/NickelMenu/releases): install this on the Kobo first
+
 ## Licence
 
 This project is licensed under the [GNU AGPL-3.0](LICENSE). Third-party parts keep their own licences; the texts are
